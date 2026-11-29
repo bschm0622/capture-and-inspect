@@ -387,6 +387,7 @@ const NOTICE = {
   budget: () => 'The page kept moving, so some places may be less exact than usual.',
   'page-height-changed': () => 'The page changed length while it was captured.',
   'pinned-stages': () => 'A section that changes as you scroll is shown as a series of screens, one for each stage.',
+  'pinned-slide': () => 'A section that slides sideways as you scroll is shown once, the way it looks when you first reach it.',
   'video-no-frame': () => "A video on the page hadn't loaded when it was captured, so its place is empty."
 };
 

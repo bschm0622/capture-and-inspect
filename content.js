@@ -2254,6 +2254,50 @@
     return area > 0 ? Math.min(1, Math.max(gone, came) / area) : 0;
   }
 
+  // Where each part of a frame sits against the frame's own box, slid out
+  // of view or not: text and pictures, keyed by what they are, and whether
+  // it is text a visitor can see in the frame. A part that appears twice is
+  // left out, since it can't be followed from one stage to the next.
+  function partPlaces(frame) {
+    const fr = frame.getBoundingClientRect();
+    const out = new Map();
+    for (const el of frame.querySelectorAll('*')) {
+      const text = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join(' ');
+      const media = el.currentSrc || el.getAttribute('src') || '';
+      if (!text && !media) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const key = `${el.tagName}|${text}|${media}`;
+      const seen = !!text && r.right > fr.left && r.left < fr.right && r.bottom > fr.top && r.top < fr.bottom;
+      out.set(key, out.has(key) ? null : [r.left - fr.left, r.top - fr.top, seen]);
+    }
+    return out;
+  }
+
+  // Whether a frame's next stage is its first with a row slid sideways past
+  // text that stays put: the parts that moved all moved across, most of
+  // them by the same distance (a row of cards on one track), while a
+  // heading or intro in view didn't move. A frame that swaps what it shows
+  // in place moves nothing, one that scrolls a column moves its parts up,
+  // and a gallery of photos sliding through the whole frame (agcsf.com's)
+  // keeps nothing in place, so its stages still read as a gallery.
+  function slidesPastHeading(a, b) {
+    const moved = [];
+    let held = 0;
+    for (const [k, p] of a) {
+      const q = b.get(k);
+      if (!p || !q) continue;
+      const dx = q[0] - p[0], dy = q[1] - p[1];
+      if (Math.abs(dx) >= 24 || Math.abs(dy) >= 24) moved.push([dx, dy]);
+      else if (p[2] && Math.abs(dx) < 4 && Math.abs(dy) < 4) held++;
+    }
+    if (!held || moved.length < 3) return false;
+    const across = moved.filter(([, dy]) => Math.abs(dy) < 8).map(([dx]) => dx).sort((x, y) => x - y);
+    if (across.length < moved.length * 0.8) return false;
+    const mid = across[Math.floor(across.length / 2)];
+    return across.filter((dx) => Math.abs(dx - mid) <= 12).length >= moved.length * 0.6;
+  }
+
   async function filmPinnedSections() {
     const vh = window.innerHeight;
     const tf = performance.now();
@@ -2305,6 +2349,7 @@
         for (const [p, v, pr] of saved) { if (v) frame.style.setProperty(p, v, pr); else frame.style.removeProperty(p); }
         frame.removeAttribute('data-cleanshot-probe');
         stage.frameLook = { ...look, left: fr.left, width: fr.width };
+        stage.places = partPlaces(frame);
         if (panel) {
           stage.parts = shownParts(frame);
           // How each part looks here, for the copy to keep: a script that
@@ -2321,11 +2366,19 @@
       if (panel
         ? stages.every((s) => partsChanged(stages[0].parts, s.parts, r.width * h) < 0.25)
         : stages.every((s) => s.node.outerHTML === stages[0].node.outerHTML)) { spentOn('filmCompare', tq); continue; }
+      // A frame that slides a row of cards sideways past a heading that
+      // stays put (tiquo.co's "Get to know Tiquo") repeats that heading in
+      // every copy, with cards cut off at both edges each time, and reads as
+      // a broken capture. It is shown
+      // once, as a visitor first meets it, and the space the page scrolls
+      // through for the slide is taken out.
+      const slide = slidesPastHeading(stages[0].places, stages[1].places);
+      const shown = slide ? [stages[0]] : stages;
       spentOn('filmCompare', tq);
       const ti = performance.now();
       // The page's script may size the container by how many frames it
       // holds (agcsf.com's grew a screen per copy), so it keeps its height.
-      parent.style.setProperty('--cleanshot-height', `${pr.height}px`);
+      parent.style.setProperty('--cleanshot-height', `${slide ? off + h : pr.height}px`);
       parent.setAttribute('data-cleanshot-keep', '');
       const ps = getComputedStyle(parent);
       if (ps.position === 'static') {
@@ -2349,7 +2402,7 @@
       // copy on agcsf.com.)
       const borderTop = parseFloat(ps.borderTopWidth);
       let after = frame;
-      for (const { at, node, looks } of stages) {
+      for (const { at, node, looks } of shown) {
         node.setAttribute('data-cleanshot-clone', '');
         node.setAttribute('aria-hidden', 'true');
         for (const [p, v] of [['position', 'absolute'], ['top', `${at - borderTop}px`], ['left', `${left}px`],
@@ -2364,7 +2417,8 @@
       }
       spentOn('filmInsert', ti);
       const top = Math.round(pr.top + y);
-      notes.push({ kind: 'pinned-stages', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, changing as it goes (y ${top}-${Math.round(top + pr.height)}), is shown as ${n} ${panel ? 'copies down its column' : 'screens'}, one for each stage` });
+      if (slide) notes.push({ kind: 'pinned-slide', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, sliding sideways as it goes (y ${top}-${Math.round(top + pr.height)}), is shown once at its first stage, ${Math.round(pr.height - off - h)}px shorter` });
+      else notes.push({ kind: 'pinned-stages', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, changing as it goes (y ${top}-${Math.round(top + pr.height)}), is shown as ${n} ${panel ? 'copies down its column' : 'screens'}, one for each stage` });
     }
     scroller.scrollTo(0, 0);
     await sleep(150);
