@@ -468,8 +468,32 @@ export const FIXTURES = [
     }
   },
   {
+    name: 'sticky-swap-slow', file: 'sticky-swap-slow.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => bandsInPlace(img, { until: 2000 }),
+      'picture-beside-each-item': ({ img }) => {
+        const want = [[255, 0, 0], [0, 0, 255], [255, 0, 255], [0, 255, 0]];
+        const flags = [];
+        want.forEach((c, k) => {
+          const y = 2000 + 500 * k + 250;
+          const got = meanBox(img, 900, 200, y - 20, y + 20);
+          if (!near(got, c)) flags.push({ y0: y - 250, y1: y + 250, note: `item ${k + 1}: the panel column shows ${rgbText(got)}, not its picture ${rgbText(c)}` });
+        });
+        return result(flags.length === 0, flags.length, `${4 - flags.length} of 4 items have their own picture beside them`, flags);
+      }
+    }
+  },
+  {
     name: 'film-scene', file: 'film-scene.html', settleMs: 500,
     checks: {
+      // The box the page shows late, across the first two screens' edge
+      // (orange, y 780-960): whole, top to bottom.
+      'late-box-whole': ({ img }) => {
+        const runs = rowsWith(img, [255, 128, 0], { min: 40 });
+        const ok = runs.length === 1 && runs[0].y0 <= 784 && runs[0].y1 >= 956;
+        return result(ok, runs.length, `the late box shows at ${runs.map((r) => `y ${r.y0}-${r.y1}`).join(', ') || 'no rows'} (it lies at y 780-960)`,
+          ok ? [] : [{ y0: 780, y1: 960, note: 'the box shown late is cut where two screens meet' }]);
+      },
       // The page as it is where it scrolls: bands 1-9 above the pinned
       // section (band 0 lies under the header on the first screen) and
       // bands 10-19 below it, the capture as tall as the page.
@@ -480,25 +504,30 @@ export const FIXTURES = [
         return result(above.pass && below.pass && tall, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}; capture ${img.H}px tall, the page 6604px`,
           [...above.flags, ...below.flags, ...(tall ? [] : [{ y0: Math.min(img.H, 6604), y1: Math.max(img.H, 6604), note: 'not the height of the page' }])]);
       },
-      // The scene's bar (magenta) on every screen of the capture, eight of
-      // them, and the header (cyan) on the first only.
-      'scene-on-every-screen': ({ img }) => {
+      // The scene's bar (magenta) down the capture, not on its first
+      // screen only (where two screens are joined, the strip they share
+      // is taken from one of them, so not every screen keeps its bar),
+      // and the header (cyan) on the first only.
+      'scene-down-the-page': ({ img }) => {
         const bars = rowsWith(img, [255, 0, 255], { min: 8 });
         const heads = rowsWith(img, [0, 200, 200], { min: 100 });
-        const ok = bars.length >= 7 && heads.length === 1 && heads[0].y0 < 10;
+        const ok = bars.length >= 3 && bars[bars.length - 1].y0 > 4000 && heads.length === 1 && heads[0].y0 < 10;
         return result(ok, bars.length, `the scene's bar shows in ${bars.length} place(s), the header in ${heads.length}`,
-          ok ? [] : [{ y0: 0, y1: img.H, note: bars.length < 7 ? 'the scene fixed to the window is missing from screens of the capture' : 'the header repeats down the capture' }]);
+          ok ? [] : [{ y0: 0, y1: img.H, note: heads.length === 1 ? 'the scene fixed to the window is missing from the capture below the first screens' : 'the header repeats down the capture' }]);
       },
-      // The pinned section's stages, a screen each: green, then blue, in
-      // the screens shot while it was held (y 2604-3472 and 3472-4340).
+      // The pinned section plays through its three stages down its place
+      // in the capture (y 2000-4604): red, then green, then blue.
       'section-stages': ({ img }) => {
-        const want = [[2700, [40, 160, 70]], [3600, [40, 90, 200]]];
-        const flags = [];
-        for (const [y, c] of want) {
-          const got = meanRgb(img, y, y + 40);
-          if (Math.max(...got.map((v, k) => Math.abs(v - c[k]))) > 24) flags.push({ y0: y, y1: y + 40, note: `the section shows rgb(${got.map(Math.round).join(',')}) here, not its stage's rgb(${c.join(',')})` });
+        const names = ['red', 'green', 'blue'], cs = [[200, 40, 40], [40, 160, 70], [40, 90, 200]];
+        const seen = [];
+        for (let y = 2040; y < 4560; y += 40) {
+          const got = meanRgb(img, y, y + 20);
+          const k = cs.findIndex((c) => Math.max(...got.map((v, j) => Math.abs(v - c[j]))) <= 24);
+          if (k >= 0 && seen[seen.length - 1] !== k) seen.push(k);
         }
-        return result(flags.length === 0, flags.length, `${want.length - flags.length} of ${want.length} stages of the pinned section where they belong`, flags);
+        const ok = seen.join() === '0,1,2';
+        return result(ok, seen.length, `the section's place shows, top to bottom: ${seen.map((k) => names[k]).join(', ') || 'none of its stages'}`,
+          ok ? [] : [{ y0: 2000, y1: 4604, note: 'the pinned section is not shown through its three stages in order' }]);
       }
     }
   },
@@ -864,6 +893,23 @@ export const FIXTURES = [
         for (let y = 3604; y < 3796; y++) if (!near(meanBox(img, 200, 800, y, y + 1), [255, 0, 255])) bad.push(y);
         return result(bad.length === 0, bad.length, `${192 - bad.length} of 192 rows of the window show the first word`,
           bad.length ? [{ y0: bad[0], y1: bad[bad.length - 1] + 1, note: 'word caught mid-roll' }] : []);
+      }
+    }
+  },
+  {
+    name: 'video-poster-small', file: 'video-poster-small.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => bandsInPlace(img, { first: 4, top: 780 }),
+      // The hero shows the video (green) from top to bottom, not its
+      // poster, a thumbnail (magenta) blown up to the hero's size.
+      'video-not-its-thumbnail': ({ img }) => {
+        const bad = [];
+        for (let y = 4; y < 776; y++) {
+          const [r, g] = meanBox(img, 900, 400, y, y + 1);
+          if (g - r < 40) bad.push(y);
+        }
+        return result(bad.length === 0, bad.length, `${772 - bad.length} of 772 rows of the hero show the video`,
+          bad.length ? [{ y0: bad[0], y1: bad[bad.length - 1] + 1, note: "the video's thumbnail poster stands in for it" }] : []);
       }
     }
   },

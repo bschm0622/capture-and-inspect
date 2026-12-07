@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Capture & Inspect",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Clean full-page screenshots of modern sites: scrolls the page, settles each section and stitches one image, with pinned and scroll-driven sections laid out stage by stage.",
   "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "clipboardWrite"],
   "background": {

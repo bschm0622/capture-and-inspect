@@ -723,7 +723,7 @@ export function truncation(img, cap, { slack = T.truncSlack } = {}) {
   // (a section the page held with nothing left to play): the capture is
   // shorter than the page by those screens, by design.
   const vh = cap.prepare ? cap.prepare.viewportHeight : 868;
-  const out = (cap.warnings || []).some((w) => w.kind === 'film') ? (cap.placements || []).filter((p) => p.twin).length * vh : 0;
+  const out = (cap.warnings || []).some((w) => w.kind === 'film') ? (cap.placements || []).filter((p) => p.twin).reduce((n, p) => n + (p.adds ?? vh), 0) : 0;
   const short = least - img.H - out;
   const pass = short <= slack;
   return {
@@ -777,6 +777,20 @@ export async function runGeneric(img, cap) {
       const keep = c.flags.filter((f) => !held.some((h) => f.y0 >= h.y0 && f.y1 <= h.y1));
       if (keep.length === c.flags.length) continue;
       c.detail += `; ${c.flags.length - keep.length} cleared: between the stages of a section the page held while it was filmed`;
+      c.flags = keep;
+      c.pass = keep.length === 0;
+    }
+  }
+  // Copies of a panel laid down its column, one for each stage: what the
+  // panel keeps from stage to stage (a field at its foot, its frame)
+  // repeats from copy to copy, by design. Whether the copies are all the
+  // same picture is `staged-copies`' to say.
+  const panels = (cap.warnings || []).filter((w) => w.kind === 'pinned-stages' && !w.film && /copies down its column/.test(w.note || ''));
+  if (panels.length) {
+    const c = out['repeated-overlay'];
+    const keep = c.flags.filter((f) => !panels.some((h) => f.y0 >= h.y0 && f.y1 <= h.y1));
+    if (keep.length !== c.flags.length) {
+      c.detail += `; ${c.flags.length - keep.length} cleared: shared by the copies of a panel shown at each of its stages`;
       c.flags = keep;
       c.pass = keep.length === 0;
     }

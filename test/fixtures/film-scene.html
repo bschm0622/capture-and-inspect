@@ -14,12 +14,18 @@
      time, and the bar shows on every screen of the capture, longer each
      time. Captured the usual way, the canvas was a layer behind the first
      screen and nowhere else. A header bar (cyan), fixed too, belongs at
-     the top only. -->
+     the top only. And a box over bands 3 and 4 (orange, x 300-700, y
+     780-960 of the page: across where the first screen ends and the
+     second begins) that the page shows only while it is well on screen,
+     its top above the middle of the window: the first screen is shot
+     with it still hidden, the second with it showing, and joined at the
+     screen's edge it is cut, its top 88px missing. It must be whole. -->
 <style>
   html,body{margin:0;overflow-anchor:none}
   #scene{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:5}
   header{position:fixed;top:0;left:0;right:0;height:56px;background:rgb(0,200,200);z-index:9;font:15px/56px sans-serif}
   header a{margin:0 16px;color:#033}
+  #late{position:absolute;left:300px;top:780px;width:400px;height:180px;background:rgb(255,128,0);opacity:0}
   #pin{height:2604px}
   #frame{position:sticky;top:0;height:868px;overflow:hidden;background:rgb(200,40,40)}
 </style>
@@ -27,6 +33,7 @@
 <header><a href="#a">Work</a><a href="#b">About</a><a href="#c">Contact</a></header>
 <canvas id="scene"></canvas>
 <div id="above"></div>
+<div id="late"></div>
 <section id="pin"><div id="frame"></div></section>
 <div id="below"></div>
 <script>
@@ -44,6 +51,8 @@
     x.fillRect(20, innerHeight - 80, 60 + 240 * Math.min(1, scrollY / (document.documentElement.scrollHeight - innerHeight)), 50);
     const p = Math.max(0, Math.min(0.999, (scrollY - 2000) / 1736));
     frame.style.background = ['rgb(200,40,40)', 'rgb(40,160,70)', 'rgb(40,90,200)'][Math.floor(p * 3)];
+    const late = document.getElementById('late');
+    late.style.opacity = late.getBoundingClientRect().top < innerHeight / 2 ? '1' : '0';
   };
   addEventListener('scroll', draw, { passive: true });
   draw();

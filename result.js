@@ -390,9 +390,11 @@ const NOTICE = {
   'pinned-slide': () => 'A section that slides sideways as you scroll is shown once, the way it looks when you first reach it.',
   'pinned-once': () => 'A section that stays on screen while you scroll, without changing, is shown once.',
   'video-no-frame': () => "A video on the page hadn't loaded when it was captured, so its place is empty.",
-  film: (w) => w.how === 'wheel'
-    ? "This page doesn't scroll like a normal page, so it was captured one screen at a time, the way you see it as you scroll."
-    : 'This page plays as you scroll, so it was captured one screen at a time, the way you see it as you scroll.',
+  film: (w) => w.why === 'asked'
+    ? 'Captured one screen at a time, the way you see the page as you scroll.'
+    : w.how === 'wheel'
+      ? "This page doesn't scroll like a normal page, so it was captured one screen at a time, the way you see it as you scroll."
+      : 'This page plays as you scroll, so it was captured one screen at a time, the way you see it as you scroll.',
   'film-skipped': () => 'The page jumped ahead at some point, so a little of it is missing.',
   // (Said by the line above.)
   'film-moving': null

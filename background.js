@@ -923,23 +923,51 @@ function filmCompare(a, b) {
   return { textured, held, changed, diff: all / a.length };
 }
 
-// Whether a shot shows, moved up by `moved` CSS px, what the shot before it
-// showed: the rows they would share, compared a row at a time (grids of one
-// row for every two CSS px). Most rows must agree, so something animated
-// across part of the screen doesn't count against it.
-const SHIFT_PX = 2;
-function filmShifted(a, b, w, h, moved) {
-  const d = Math.round(moved / SHIFT_PX);
-  if (h - d < 12) return false;
-  let ok = 0, textured = 0;
-  for (let y = 0; y + d < h; y++) {
-    let sum = 0;
-    const p = (y + d) * w, q = y * w;
-    for (let x = 0; x < w; x++) sum += Math.abs(a[p + x] - b[q + x]);
-    if (sum / w < 5) ok++;
-    if (rowStd(b, w, y) > 8) textured++;
+// Where to join a shot to the one before it, when the page's content moved
+// up by less than a screen between them and the two share `ov` CSS px of
+// it: the last `ov` rows of the first are the first `ov` of the second, in
+// the page. They needn't look the same there. Something the page fades or
+// slides in by the scroll shows one way in the first shot and another in
+// the second, and a join through it cuts it (www.tribe.ai, filmed: a
+// heading with its top line missing, a card with a strip of itself out of
+// place). The page side says what a join at each place in the strip would
+// cut through (`strip`, from filmStrip in content.js: 2 for content that
+// changed between the shots, 1 for content that sits still, 0 for
+// nothing). The join goes where it cuts nothing that changed, in the
+// clear if it can; and of those places, where the two shots look most
+// alike for a few rows either side, which keeps it off what the page
+// can't speak for (a scene drawn on a canvas fixed to the window is in
+// another place in each shot). The grids hold one row a CSS px.
+const JOIN_ROWS = 8;
+// (A page moved by the wheel is turned to bring up this much less than a
+// screen, so a turn that carries a little further passes over nothing.)
+const FILM_WHEEL_MARGIN = 64;
+function filmJoin(a, b, w, h, ov, strip) {
+  const n = Math.max(0, Math.min(h, Math.round(ov)));
+  if (n < 2) return n;
+  // (How much of each shared row is the same in both.)
+  const same = new Float32Array(n);
+  for (let r = 0; r < n; r++) {
+    const p = (h - n + r) * w, q = r * w;
+    let k = 0;
+    for (let x = 0; x < w; x++) if (Math.abs(a[p + x] - b[q + x]) <= 10) k++;
+    same[r] = k / w;
   }
-  return ok >= (h - d) * 0.7 && textured >= 6;
+  let best = Math.round(n / 2), bestScore = -Infinity;
+  for (let c = 0; c <= n; c++) {
+    let score = 0;
+    for (let r = Math.max(0, c - JOIN_ROWS); r < Math.min(n, c + JOIN_ROWS); r++) score += same[r];
+    // (What changed rules a place out against any that doesn't cut it; a
+    // place in the clear beats one through something that sits still.)
+    const cuts = strip && c < strip.length ? strip[c] : 0;
+    score += cuts === 2 ? -1000 : cuts === 1 ? 0 : 4;
+    // (Of places about as good as each other, the lowest: where the strip
+    // shows nothing of the page's own, only what is fixed to the window (a
+    // picture the next section slides up over), the first shot has it
+    // down to its last row, and the join is the edge of the screen.)
+    if (score >= bestScore - 0.5) { best = c; bestScore = Math.max(score, bestScore); }
+  }
+  return best;
 }
 
 async function stitchFilm(tab, info) {
@@ -968,16 +996,34 @@ async function stitchFilm(tab, info) {
       bands.push({ canvas: c, ctx: c.getContext('2d'), top });
     }
   };
-  // Rows [cut, vh) of a shot (CSS px), drawn at `at` in the capture.
+  // Rows [cut, upto) of a shot (CSS px), drawn at `at` in the capture.
   // (Room is added several screens at a time: a band that grows is copied.)
-  const paint = (bmp, cut, at) => {
-    const from = Math.round(at * scale), to = Math.round((at + vh - cut) * scale);
+  const paint = (bmp, cut, at, upto = vh, alpha = 1) => {
+    const from = Math.round(at * scale), to = Math.round((at + upto - cut) * scale);
     if (allocated() < to) allocate(Math.min(Math.round(cap * scale), to + Math.round(8 * vh * scale)));
     for (const b of bands) {
       const a = Math.max(from, b.top), z = Math.min(to, b.top + b.canvas.height);
       if (z <= a) continue;
+      b.ctx.globalAlpha = alpha;
       b.ctx.drawImage(bmp, 0, Math.round(cut * dpr) + (a - from), bmp.width, z - a, 0, a - b.top, width, z - a);
+      b.ctx.globalAlpha = 1;
     }
+  };
+  // A shot joined to the last inside the strip they share, from row `row`
+  // on, and faded in over the rows just above it. Where the two shots
+  // show the same thing there (the page's own content, in the same place
+  // in both) the fade changes nothing; where they don't (a scene fixed to
+  // the window, its glow lighter at the foot of one screen than at the
+  // head of the next) it turns a hard line across the capture into a
+  // gradual one. Only over rows the page says hold nothing of its own
+  // (`strip`): content a pixel out of place between the shots, or changed,
+  // would show twice, one faint.
+  const BLEND_ROWS = 48, BLEND_STEP = 4;
+  const paintJoined = (bmp, row, top, strip) => {
+    let n = 0;
+    while (n < BLEND_ROWS && row - n - BLEND_STEP >= 0 && strip && !strip.slice(row - n - BLEND_STEP, row - n + 1).some(Boolean)) n += BLEND_STEP;
+    for (let k = 0; k < n; k += BLEND_STEP) paint(bmp, row - n + k, top + row - n + k, row - n + k + BLEND_STEP, (k + BLEND_STEP / 2) / n);
+    paint(bmp, row, top + row);
   };
 
   // The screen, shot until two shots in a row agree.
@@ -1006,20 +1052,25 @@ async function stitchFilm(tab, info) {
       if (c && c.changed <= 3) { still = true; break; }
     }
     restless = still ? 0 : restless + 1;
-    return { bmp, marks, still, shots: n, noise: still ? 0 : noise, grid: how === 'wheel' ? lumaGrid(bmp, sw, sh) : null };
+    return { bmp, marks, still, shots: n, noise: still ? 0 : noise, grid: lumaGrid(bmp, gw, vh) };
   };
-  const sw = Math.max(8, Math.round(pageWidth / 8)), sh = Math.round(vh / SHIFT_PX);
+  const gw = Math.max(8, Math.round(pageWidth / 8));
   let prevGrid = null;
-  // A page moved by the wheel is turned a screen at a time and each shot
-  // drawn whole: where the page moves its content as a sheet, a screen for
-  // a screen's turn, the shots join; where it plays a scene, they are its
-  // stages. Two things are read off the page itself (filmMoved in
-  // content.js), since a script makes what it will of a turn. A turn that
-  // moved the content less than a screen (the page at its end, or one that
-  // moves slower than the wheel), by the word of nearly all the pieces
-  // noted or else with the shot showing the rest of the last one: only
-  // the new rows are drawn. A turn that moved it further than a screen
-  // passed over part of the page: the turns are made smaller.
+  // Each shot is of a screen; how it joins the one before depends on what
+  // the page did between them.
+  // - It held something on the screen (a section stuck to the window or
+  //   held against the scroll, as the page side reports): the shot is a
+  //   stage, drawn whole. A stage that shows what the last one showed is
+  //   left out.
+  // - It moved its content up by a screen: the shot goes under the last,
+  //   and they meet at the screen's edge.
+  // - It moved it up by less (the page's last screen; a page moved by the
+  //   wheel, as far as its script makes of a turn): the two share a strip
+  //   of the page, and are joined inside it (filmJoin).
+  // A page moved by the wheel says how far through its own elements
+  // (filmMoved in content.js); the turns are sized to bring up a little
+  // under a screen, and a turn that moved the page further than a screen,
+  // passing over part of it, makes the next ones smaller.
   let wheel = vh;
   const total = how === 'scroll' ? Math.max(1, Math.ceil(Math.min(info.pageHeight, cap) / vh)) : FILM_WHEEL_FRAMES;
   if (how === 'scroll') allocate(Math.round(Math.min(info.pageHeight + vh, cap) * scale));
@@ -1029,8 +1080,10 @@ async function stitchFilm(tab, info) {
   let twins = 0, dropped = 0, unsettled = 0, skippedPx = 0, href = null, first = null;
   let sheet = false;   // the page's own content has been seen to move: it has an end to reach
   const waiting = [];  // shots that showed too little new to say, until a later one says
+  const noises = [];   // how much each restless screen changed between two shots of it
   const held = [];     // [top, bottom] of runs of shots the page held a section through (CSS px of the capture)
-  let run = null, wasStuck = false;
+  let run = null, wasPinned = false, prevTop = 0;
+  let patch = null;    // a shot from half a screen on, and the rows of it to draw over the join
   for (let i = 0; i < total + 4; i++) {
     if (perf) perf.cur = perf.tiles[i] || (perf.tiles[i] = { at: now() - perf.t0 });
     setBadge(how === 'scroll' ? `${Math.min(i + 1, total)}/${total}` : `${i + 1}`, '#555');
@@ -1044,44 +1097,56 @@ async function stitchFilm(tab, info) {
     // that turns its pages by it), or back to its start: the end.
     if (how === 'wheel' && i > 0 && ((href && res.href !== href) || (res.moved != null && res.moved < -vh))) break;
     href = res.href;
-    const { bmp, marks, still, shots, noise, grid } = await shoot(res.calm, res.moved != null && Math.abs(res.moved) >= 2);
-    if (!still) unsettled++;
-    // (At the bottom the page stops short of a whole screen: only the rows
-    // under the last shot's are new.)
-    let cut = how === 'scroll' && i > 0 ? Math.max(0, Math.min(vh, Math.round(prevY + vh - res.actualY))) : 0;
-    const cmp = kept ? filmCompare(kept, marks) : null;
-    // (Moved by the wheel: no more changed than the scene changes by itself.)
-    // (Unless the page's own content says it moved.)
     const known = res.moved != null && Math.abs(res.moved) >= 2;
-    const exact = !!cmp && cut === 0 && cmp.changed <= 3 && (how === 'wheel' ? !known : cmp.textured > 0);
+    const { bmp, marks, still, shots, noise, grid } = await shoot(res.calm, known);
+    if (!still) unsettled++;
+    if (known) sheet = true;
+    // What this shot shares with the last one, in the page (`ov` rows), and
+    // whether it is a stage (`whole`: drawn under the last one, all of it).
+    let ov = 0, whole = true, pinned = false, moved = null, row = 0, drew = false;
+    if (how === 'scroll' && i > 0) {
+      ov = Math.max(0, Math.min(vh, Math.round(prevY + vh - res.actualY)));
+      pinned = !!res.stuck;
+      // (After a stage the next screen starts afresh: what the stage
+      // showed was held there, not a strip of the page to join into.)
+      whole = pinned || wasPinned || ov === 0;
+    } else if (how === 'wheel' && i > 0) {
+      moved = res.moved;
+      if (moved != null && moved >= 2) {
+        if (moved > vh * 1.05) {
+          skippedPx += moved - vh;
+          wheel = Math.round(Math.max(100, Math.min(vh, wheel * vh / moved)));
+        } else if (res.sure) {
+          if (moved < vh - 2) { ov = vh - moved; whole = false; }
+          // (Towards a little under a screen a turn, unless this was the
+          // page's last short step. Never more than a screen of wheel at
+          // once: a hard turn at the end of a page can mean "next page",
+          // as lusion.co's does.)
+          if (moved >= wheel * 0.5) wheel = Math.round(Math.max(100, Math.min(vh, wheel * (vh - FILM_WHEEL_MARGIN) / moved)));
+        }
+      }
+    }
+    if (!whole) row = filmJoin(prevGrid, grid, gw, vh, ov, res.strip);
+    prevGrid = grid;
+    const cmp = kept ? filmCompare(kept, marks) : null;
+    const exact = !!cmp && whole && i > 0 && cmp.changed <= 3 && (how === 'wheel' ? !known : cmp.textured > 0);
     // A scene that never rests, changed by no more than it changes left
     // alone: nothing new, as far as looks can say. They can't say much
     // (flown through, a grey scene changes little more: www.igloo.inc's),
     // so such a shot waits: drawn after all if a later one shows the
     // wheel is still taking the page somewhere, left out if it was the end.
-    const calmish = noise <= 12;
-    const faint = !exact && how === 'wheel' && !!cmp && !known && noise > 0 && cmp.diff <= noise * (calmish ? 1.2 : 1);
+    // (How much it changes left alone is taken from the calmest of the
+    // last few screens: shot while the scene was still on its way from a
+    // turn, two shots differ by the journey as well.)
+    if (noise > 0) noises.push(noise);
+    const ambient = noises.length ? Math.min(...noises.slice(-4)) : 0;
+    const faint = !exact && how === 'wheel' && !!cmp && !known && ambient > 0 && cmp.diff <= ambient * 1.25;
     const twin = exact || faint;
-    if (known) sheet = true;
     // (Round to where it began: the end as well.)
-    const lap = how === 'wheel' && i >= 4 && !known && first && calmish && filmCompare(first, marks).diff <= Math.max(2, noise * 1.2);
-    let moved = null;
-    if (how === 'wheel' && i > 0 && !twin) {
-      moved = res.moved;
-      if (moved != null && moved >= 2) {
-        if (moved < vh - 2 && (res.sure || (moved < vh - 24 && filmShifted(prevGrid, grid, sw, sh, moved)))) {
-          cut = vh - moved;
-          // (Back towards a screen a turn, unless this was the page's last
-          // short step.)
-          if (moved >= wheel * 0.5) wheel = Math.round(Math.max(100, Math.min(vh, wheel * (vh - 20) / moved)));
-        } else if (moved > vh * 1.05) {
-          skippedPx += moved - vh;
-          wheel = Math.round(Math.max(100, Math.min(vh, wheel * vh / moved)));
-        }
-      }
-    }
-    if (grid) prevGrid = grid;
+    const lap = how === 'wheel' && i >= 4 && !known && first && ambient <= 12 && filmCompare(first, marks).diff <= Math.max(2, ambient * 1.2);
     const last = how === 'scroll' ? res.actualY >= res.maxScroll - 1 : false;
+    // (How much of the page a shot left out would have added.)
+    const adds = whole && how === 'scroll' ? vh - ov : vh;
     if (lap) {
       bmp.close();
       break;
@@ -1089,7 +1154,7 @@ async function stitchFilm(tab, info) {
     if (twin) {
       twins++;
       dropped++;
-      placements.push({ index: i, y, actualY: res.actualY, twin: true, faint, shots, noise: Math.round(noise * 10) / 10, diff: Math.round(cmp.diff * 10) / 10 });
+      placements.push({ index: i, y, actualY: res.actualY, twin: true, faint, adds, shots, noise: Math.round(noise * 10) / 10, diff: Math.round(cmp.diff * 10) / 10 });
       if (faint) {
         waiting.push({ bmp, marks, index: i });
         // (Not before a few turns: a scene with some weight to it is
@@ -1097,7 +1162,7 @@ async function stitchFilm(tab, info) {
         if ((twins >= 3 && i >= 5) || i + 1 >= (sheet ? FILM_WHEEL_FRAMES : FILM_SCENE_FRAMES)) break;
         continue;
       }
-    } else if (cut < vh) {
+    } else if (whole || ov < vh - 1) {
       // (The shots that waited showed the way here.)
       for (const w of waiting.splice(0)) {
         if (cursor + vh <= cap) {
@@ -1108,27 +1173,42 @@ async function stitchFilm(tab, info) {
         }
         w.bmp.close();
       }
-      if (cursor + vh - cut > cap) {
+      // Where this shot's first row sits in the capture: where the page
+      // has it, over the strip it shares with the last shot, unless the
+      // last was a stage (the page's last screen, a short step on from a
+      // stage with a scene in another pose: each is shown whole).
+      const top = wasPinned || i === 0 ? cursor : cursor - ov;
+      if (top + vh > cap) {
         warnings.push({ kind: 'truncated', reason: 'too-tall', y0: cap, y1: cap, note: `page not fully captured: it is too long for one image; only the first ${Math.round(cursor)}px are captured` });
         bmp.close();
         break;
       }
       twins = 0;
-      // Part of what the last shot drawn showed, still in place a screen
-      // of scrolling later: the page holds a section there.
-      // (Or the page says it does: something stuck to the window here.)
-      // (By looks only where the page can't say: behind a page that
-      // scrolls, a scene fixed to the window stays in place on its own.)
-      const seen = how === 'wheel' && !!cmp && cut === 0 && cmp.textured >= 8 && cmp.held / cmp.textured >= 0.4;
-      if (seen || (res.stuck && i > 0)) {
-        const from = seen || wasStuck ? cursor - vh : cursor;
-        if (run && run[1] >= from) run[1] = cursor + vh - cut;
-        else held.push(run = [from, cursor + vh - cut]);
+      // The page holds a section here: by its own word (something stuck to
+      // the window or held in place against the scroll), or, moved by the
+      // wheel, by the shots (part of what the last one showed is still in
+      // place a turn later).
+      const seen = how === 'wheel' && !!cmp && whole && cmp.textured >= 8 && cmp.held / cmp.textured >= 0.4;
+      if (i > 0 && (pinned || seen)) {
+        const from = seen || wasPinned ? prevTop : top;
+        if (run && run[1] >= from) run[1] = top + vh;
+        else held.push(run = [from, top + vh]);
       }
-      wasStuck = !!res.stuck;
-      paint(bmp, cut, cursor);
-      placements.push({ index: i, y, actualY: res.actualY, top: cursor, cut, shots, still, moved, wheel, noise: Math.round(noise * 10) / 10, diff: cmp ? Math.round(cmp.diff * 10) / 10 : null });
-      cursor += vh - cut;
+      wasPinned = pinned;
+      prevTop = top;
+      if (row > 0) paintJoined(bmp, row, top, res.strip); else paint(bmp, 0, top);
+      drew = true;
+      // (The rows a thing lay in that changed between the last shot and
+      // this one, from the shot that has it whole: only where this screen
+      // carries straight on from the last in the page.)
+      let patched = null;
+      if (patch && how === 'scroll' && !pinned && !wasPinned && patch.top + (res.actualY - patch.from) === top) {
+        const [a, b] = patch.rows;
+        patched = [Math.round(patch.top + patch.at - patch.from + a), Math.round(patch.top + patch.at - patch.from + b)];
+        paint(patch.bmp, a, patched[0], b);
+      }
+      placements.push({ index: i, y, actualY: res.actualY, top, cut: row, ov, whole, patched, shots, still, moved, wheel, noise: Math.round(noise * 10) / 10, diff: cmp ? Math.round(cmp.diff * 10) / 10 : null });
+      cursor = top + vh;
       kept = marks;
       if (!first) first = marks;
     }
@@ -1141,14 +1221,34 @@ async function stitchFilm(tab, info) {
     if (how === 'wheel' && ((twins >= 3 && (exact || i >= 5)) || i + 1 >= (sheet ? FILM_WHEEL_FRAMES : FILM_SCENE_FRAMES))) break;
     prevY = res.actualY;
     y = res.actualY + vh;
+    // Something in the lower half of this screen crosses its bottom edge,
+    // where the next screen will meet it, or isn't fully showing yet. If
+    // the page plays it in by the scroll (a heading whose letters light up
+    // once it is well on screen, a card that slides to its place), this
+    // shot has it one way and the next will have the rest of it another:
+    // cut, or caught before it showed. So half a screen on, with it in the
+    // middle of the window, the page is asked whether what was there
+    // still looks as it did; if not, that screen is shot too, and the
+    // rows the changed pieces lie in are drawn from it, over both
+    // (www.tribe.ai, filmed: a heading with its top line missing, a card
+    // with a strip of itself out of place).
+    if (patch) { patch.bmp.close(); patch = null; }
+    if (how === 'scroll' && drew && res.edge && !res.stuck && res.actualY + vh / 2 < res.maxScroll) {
+      const half = await sendToTab(tab.id, { cmd: 'filmHalf', index: i + 1, y: res.actualY + Math.round(vh / 2) }).catch(() => null);
+      if (half && half.rows) {
+        const got = await shoot(half.calm, true);
+        patch = { bmp: got.bmp, rows: half.rows, at: half.actualY, from: res.actualY, top: prevTop };
+      }
+    }
   }
+  if (patch) patch.bmp.close();
   for (const w of waiting) w.bmp.close();
   for (const [a, b] of how === 'wheel' ? [] : held) {
     const n = Math.round((b - a) / vh);
     if (n < 2) continue;
     warnings.push({ kind: 'pinned-stages', film: true, y0: Math.round(a), y1: Math.round(b), note: `a section the page holds on screen while it scrolls, changing as it goes (y ${Math.round(a)}-${Math.round(b)}), is shown as ${n} screens, one for each screen of scrolling` });
   }
-  warnings.push({ kind: 'film', how, y0: 0, y1: Math.round(cursor), note: how === 'wheel'
+  warnings.push({ kind: 'film', how, why: info.why || null, y0: 0, y1: Math.round(cursor), note: how === 'wheel'
     ? `the page doesn't scroll: it moves by the wheel, so it was captured a screen at a time as it shows itself${dropped ? ` (${dropped} screen(s) that showed nothing new left out)` : ''}`
     : `${info.why === 'asked' ? 'as asked' : info.why === 'pinned' ? 'the page eases its scrolling and pins section after section, so' : 'the page draws a scene fixed to the window as it scrolls, so'} it was captured a screen at a time as it shows itself${dropped ? ` (${dropped} screen(s) that showed nothing new left out)` : ''}` });
   if (skippedPx > 8) warnings.push({ kind: 'film-skipped', y0: 0, y1: Math.round(cursor), note: `the page moved further than a screen on a turn of the wheel: about ${Math.round(skippedPx)}px of it were not shot` });
@@ -2355,8 +2455,17 @@ function pageClock(cmd, graceMs, afterMs) {
           // with nothing in it is a lazy loader's placeholder, not a
           // picture (www.thetaylordocs.com's hero: a 1x1 transparent GIF
           // stood in for the video, and the hero came out its dark tint).
+          //
+          // Nor is a thumbnail: a poster far smaller than the video is shown
+          // was never meant to be seen at that size (wolfceramics.com's
+          // 1080p hero video names a 100px Shopify thumbnail, shown only
+          // while the video loads; blown up to the hero it came out as a
+          // few dozen blurred blocks). A video with a frame to show is
+          // shown by that frame then; one with none has only the poster.
           const im = el.poster ? await loadImage(el.poster) : null;
-          let c = im && im.naturalWidth >= 16 && im.naturalHeight >= 16 ? stand(el, im, im.naturalWidth, im.naturalHeight) : null;
+          const box = el.getBoundingClientRect();
+          const sharp = !!im && (im.naturalWidth >= box.width * 0.75 || im.naturalHeight >= box.height * 0.75);
+          let c = im && im.naturalWidth >= 16 && im.naturalHeight >= 16 && (sharp || el.readyState < 2) ? stand(el, im, im.naturalWidth, im.naturalHeight) : null;
           if (c && blank(c)) c = null;
           if (!c && el.readyState >= 2) c = stand(el, el, el.videoWidth, el.videoHeight);
           if (c && !blank(c)) { place(el, c); made++; }

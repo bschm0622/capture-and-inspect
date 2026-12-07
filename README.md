@@ -88,8 +88,9 @@ has to be still open in its tab.
    Holds the page still while it shoots: sliders, animations and other
    changes the page makes on its own to anything already shot are put back
    before they're painted, canvases and paused videos are swapped for a
-   still of one frame (a video's own poster picture where it has one,
-   not a blank placeholder), frames from other sites (maps, players) are shot
+   still of one frame (a video's own poster picture where it has one
+   that is a picture and not a blank placeholder or a thumbnail far
+   smaller than the video is shown), frames from other sites (maps, players) are shot
    again until they stop changing, and an image whose request failed is
    asked for once more. A reveal the pre-scroll missed (a fade in, or a
    small mark that grows to its full size) is held at how it looks once
@@ -141,12 +142,19 @@ anything floating are hidden after the first, what sticks beside the
 content (a heading beside a list, a deck of cards) is put back in its
 place in the flow, and the shots are laid one under another. Where the page moves its content past the window they join
 into the page; where it holds a section and plays it, they are its stages.
-A screen that shows nothing new is left out. For a page moved by the
-wheel, how far each turn moved the content is read off the page's own
-elements, so a short last step doesn't repeat what the screen before it
-showed; the film ends when turning the wheel changes nothing more, when
-it comes back round to where it began, or when the wheel takes the site
-to another page.
+A screen that shows nothing new is left out. Screens meet at the screen's
+edge. Where something of the page's own lies across that edge or hasn't
+finished showing (a heading that lights up once it is well in view, a
+card on its way to its place), the page is looked at again from half a
+screen on, and if it has changed, that screen is shot too and the rows
+the changed things lie in are drawn from it. Where two screens share a
+strip of the page (the page's last screen, a short turn of the wheel),
+they are joined inside it where they agree and clear of anything that
+changed, and faded into each other over rows that hold nothing of the
+page's own. For a page moved by the wheel, how far each turn moved the
+content is read off the page's own elements; the film ends when turning
+the wheel changes nothing more, when it comes back round to where it
+began, or when the wheel takes the site to another page.
 
 ## Known limitations
 
@@ -171,14 +179,15 @@ to another page.
 - A page captured one screen at a time shows what stays on screen (a
   scene behind the page, a section pinned to the window) on every screen
   it stays for, and a section that plays over many screens of scrolling
-  takes that many screens. Something the page moves or reveals by the
-  scroll can be cut where two screens meet. A scene that never rests is shot as it is at each
+  takes that many screens. A scene fixed to the window can't be made to
+  run on from one screen to the next: where two screens meet, it steps
+  (lenis.darkroom.engineering's hand is in a different pose on each). A scene that never rests is shot as it is at each
   stop, so it can show a step where two screens meet.
 - A scene moved by the wheel (a canvas flown through, with no content of
   the page's own to measure by) has no length to measure: it is followed
-  until three turns of the wheel in a row change it no more than it
-  changes left alone, for up to 16 turns, a screen each. A long one is cut
-  short, and a subtle one can stop early.
+  until three turns of the wheel in a row change it no more than the
+  calmest of its last few screens changed left alone, for up to 16 turns,
+  a screen each. A longer one is cut short.
 - A part of the page that never stops moving (a word that rolls on a timer,
   a marker that fills in only while its section is mid-screen, a video) is
   shown as it was at the moment its tile was shot. Once in a while that

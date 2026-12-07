@@ -47,6 +47,8 @@
   let pageColors = new Map();    // html and body -> background colors seen while pre-scrolling
   let pausedAnimations = [];     // looping CSS animations held still during capture
   let anchors = [];              // [{el, y}] page content seen in the last tile, and where it sat
+  let anchorsHeight = 0;         // how tall the page was then
+  let anchorsTail = null;        // { el, y }: the last thing on the page then, and where it sat
   let covered = [];              // screen rects of overlays hidden during this tile
   let clockHeld = false;         // the worker has stopped the page's clock (background.js pageClock)
   let flowBoxes = new Map();     // element -> {top, left, width} in the page's flow, until first seen fixed (null after)
@@ -2616,7 +2618,7 @@
       const tw = performance.now();
       await raf();
       await raf();
-      await sleep(150);
+      await sleep(g.dwell || 150);
       spentOn('filmWait', tw);
       const t = performance.now();
       await waitForVisibleImages(800);
@@ -3240,7 +3242,7 @@
     const staged = frames.filter((f) => pinGeometry(f).n >= 2);
     const films = [];
     const vw = document.documentElement.clientWidth;
-    let sorted = false;
+    let sorted = false, slowLooks = 0;
     for (const frame of staged) {
       if (staged.some((f) => f !== frame && f.contains(frame))) continue;
       const g = pinGeometry(frame);
@@ -3263,7 +3265,23 @@
         const shots = await shotStages(frame, g);
         if (shots) { films.push({ frame, g, stages: shots }); continue; }
       }
-      const stages = await visitStages(frame, g);
+      let stages = await visitStages(frame, g);
+      // A panel that swaps what it shows for the item level with it can
+      // take its time over the swap: www.framer.com's chat panel types its
+      // next message in a moment after the row beside it comes level, and
+      // visited briskly it looked the same at every stage, two runs in
+      // three (one panel, then empty space beside the other rows). So a
+      // panel that looked the same throughout is looked at once more at
+      // its last stage, after a longer wait; if it has changed by then,
+      // every stage is visited again at that pace. (For a few panels a
+      // page: most that look the same are the same.)
+      if (g.panel && slowLooks < 3 && stages.length >= 2 && stages.every((st) => st && partsChanged(stages[0].parts, st.parts, g.r.width * g.h) < 0.25)) {
+        slowLooks++;
+        scroller.scrollTo(0, Math.max(0, g.pageTop + g.travel - g.stick));
+        await raf();
+        await sleep(900);
+        if (partsChanged(stages[0].parts, shownParts(frame), g.r.width * g.h) >= 0.25) stages = await visitStages(frame, { ...g, dwell: 900 });
+      }
       // A page can carry a pinned frame across the screen as it goes (in
       // from one side as the section arrives, out the other as it leaves),
       // so that at the ends of its distance the frame is mostly off the
@@ -3468,6 +3486,14 @@
     const y = scroller.scrollTop;
     const seen = new Set();
     anchors = [];
+    anchorsHeight = pageHeight();
+    // (The last thing on the page that takes up room, wherever it is.)
+    anchorsTail = null;
+    const every = document.body.getElementsByTagName('*');
+    for (let i = every.length - 1; i >= 0 && i >= every.length - 400; i--) {
+      const r = every[i].getBoundingClientRect();
+      if (r.height > 0 && r.width > 0 && !pinnedToScreen(every[i])) { anchorsTail = { el: every[i], y: r.top + y }; break; }
+    }
     for (let row = 0; row < 6; row++) {
       for (let col = 0; col < 7; col++) {
         const py = vh * (0.7 + 0.05 * row);
@@ -3496,7 +3522,22 @@
     if (deltas.length < 3) return null;
     const mid = deltas[deltas.length >> 1];
     const agree = deltas.filter((d) => Math.abs(d - mid) <= 2).length;
-    return agree >= Math.max(3, deltas.length / 2) ? mid : null;
+    if (agree < Math.max(3, deltas.length / 2)) return null;
+    // Content that moved down or up the page because something above it
+    // grew or shrank takes the rest of the page with it: the page's end
+    // (it is longer or shorter by as much), or at least the last thing on
+    // it. Pieces that moved while neither did moved on their own: a window
+    // the page slides about, a column on its way to its place (posthog.com,
+    // a desktop of windows, under load: the pieces noted sat in one that
+    // settled 88px lower, the tile was placed 88px up, and so was every
+    // tile after it; the capture ended 300px short). Not a measure of the
+    // page then: the worker goes by where the page scrolled to and by what
+    // the shots show.
+    if (Math.abs(mid) > 2 && Math.abs((pageHeight() - anchorsHeight) - mid) > 8) {
+      const tail = anchorsTail && anchorsTail.el.isConnected ? anchorsTail.el.getBoundingClientRect().top + y - anchorsTail.y : null;
+      if (tail == null || Math.abs(tail - mid) > 8) return null;
+    }
+    return mid;
   }
 
   // Canvases on screen: a WebGL image effect (Squarespace's section and
@@ -3674,6 +3715,9 @@
     lateSorted = new WeakSet();
     filming = null;
     filmNoted = [];
+    filmTops = { at: null, of: new Map() };
+    filmParts = null;
+    filmEdge = new Map();
     anchors = [];
     stickyHeaders = new Set();
     overlays = new Map();
@@ -3799,6 +3843,71 @@
   // end), so the distance is read off the page rather than assumed. Null
   // when too few pieces agree: the page isn't moved as a sheet there (a
   // scene flown through, slides that take turns).
+  let filmTops = { at: null, of: new Map() };   // big things on the last screen filmed, and where they sat
+  let filmParts = null;                         // what the last screen filmed showed, piece by piece (filmContent)
+  let filmEdge = new Map();                     // the pieces that crossed its bottom edge, in the page
+
+  // What a screen shows that a join between two shots must not cut: each
+  // piece of the page's own content on it (a run of text, a picture, a
+  // control, a box with a ground or an edge of its own), where it sits on
+  // screen and how much it shows. Not what is fixed to the window from the
+  // top of the page (a scene, a backdrop): that is the same place on every
+  // screen, and no join can keep it whole.
+  function filmContent() {
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const out = new Map();
+    const shows = new Map();
+    const opacity = (el) => {
+      if (!el || el === document.documentElement) return 1;
+      if (shows.has(el)) return shows.get(el);
+      const cs = getComputedStyle(el);
+      const v = (cs.visibility === 'hidden' ? 0 : Number(cs.opacity)) * opacity(el.parentElement);
+      shows.set(el, v);
+      return v;
+    };
+    const fixedAtTop = (el) => { for (let a = el; a && a !== document.body; a = a.parentElement) if (overlays.has(a) && !lateSorted.has(a)) return true; return false; };
+    for (const el of allElements()) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+      let piece = /^(IMG|VIDEO|svg|CANVAS|PICTURE|BUTTON|INPUT|IFRAME)$/.test(el.tagName);
+      if (!piece) for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.nodeValue.trim()) { piece = true; break; }
+      if (!piece) {
+        // (A picture set as a background, whatever its size; a box with a
+        // ground or an edge of its own, unless it is a whole section.)
+        const cs = getComputedStyle(el);
+        piece = cs.backgroundImage.includes('url(') || (r.height < vh * 0.9 && (cs.backgroundImage !== 'none' || !/rgba\([^)]*,\s*0\)|transparent/.test(cs.backgroundColor) || parseFloat(cs.borderTopWidth) > 0));
+      }
+      if (!piece || fixedAtTop(el)) continue;
+      out.set(el, { top: r.top, bottom: r.bottom, shows: opacity(el) });
+    }
+    return out;
+  }
+
+  // The strip two shots share (`ov` rows at the top of this one): for each
+  // place a join could go (before row 0, 1, ... `ov`), what it would cut
+  // through. 2: a piece of content that isn't in both shots the same
+  // (moved against the page, grown, faded, swapped: the page plays it by
+  // the scroll, or on its own); 1: a piece that is; 0: nothing. A join
+  // belongs in the clear, or failing that through what sat still; never
+  // through what changed. A join at a piece's edge cuts nothing. `shift`
+  // is how far the page's content moved up between the shots.
+  function filmStrip(was, now, shift, ov) {
+    const cuts = new Uint8Array(Math.max(0, Math.round(ov)) + 1);
+    const mark = (top, bottom, v) => {
+      for (let c = Math.max(0, Math.floor(top) + 2); c <= Math.min(cuts.length - 1, Math.ceil(bottom) - 2); c++) if (cuts[c] < v) cuts[c] = v;
+    };
+    for (const el of new Set([...was.keys(), ...now.keys()])) {
+      const p = was.get(el), c = now.get(el);
+      if ((!p || p.shows < 0.02) && (!c || c.shows < 0.02)) continue;
+      const same = !!p && !!c && Math.abs(c.top - (p.top - shift)) <= 1.5 && Math.abs((c.bottom - c.top) - (p.bottom - p.top)) <= 1.5 && Math.abs(c.shows - p.shows) <= 0.05;
+      if (same) mark(c.top, c.bottom, 1);
+      // (Where it was and where it is, as one stretch.)
+      else mark(Math.min(c ? c.top : Infinity, p ? p.top - shift : Infinity), Math.max(c ? c.bottom : -Infinity, p ? p.bottom - shift : -Infinity), 2);
+    }
+    return Array.from(cuts);
+  }
+
   let filmNoted = [];
   function filmNote() {
     const vw = document.documentElement.clientWidth;
@@ -4055,8 +4164,55 @@
             const top = parseFloat(cs.top);
             return Number.isFinite(top) && Math.abs(r.top - top) <= 2 && el.parentElement && el.parentElement.getBoundingClientRect().top < r.top - 2;
           });
+          // Or holds there by moving it against the scroll (a script that
+          // pins with a transform): something big on screen that sits
+          // where it sat a screen of scrolling ago. (Not what was fixed to
+          // the window from the top of the page, a scene or a backdrop,
+          // nor anything inside it.)
+          let held = false;
+          if (filming.how === 'scroll') {
+            const y = scroller.scrollTop;
+            const tops = new Map();
+            const fixedAtTop = (el) => { for (let a = el; a && a !== document.body; a = a.parentElement) if (overlays.has(a) && !lateSorted.has(a)) return true; return false; };
+            for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
+              for (let a = document.elementFromPoint(vw * fx, vh * fy); a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+                if (tops.has(a)) break;
+                const r = a.getBoundingClientRect();
+                if (r.width < vw * 0.5 || r.height < vh * 0.4 || r.height > vh * 1.5 || fixedAtTop(a)) continue;
+                tops.set(a, r.top);
+                if (filmTops.at != null && Math.abs(y - filmTops.at) >= vh * 0.5 && filmTops.of.has(a) && Math.abs(filmTops.of.get(a) - r.top) <= 1) held = true;
+              }
+            }
+            filmTops = { at: y, of: tops };
+          }
+          // What this screen shows, and the strip it shares with the last
+          // (by how far the page moved between them), for the worker to
+          // join them in.
+          const parts = filmContent();
+          const movedBy = filming.how === 'wheel' ? (msg.index > 0 ? filmMoved() : null) : (filmParts && filmParts.at != null ? scroller.scrollTop - filmParts.at : null);
+          const strip = filmParts && movedBy != null && movedBy > 0 && movedBy < vh ? filmStrip(filmParts.of, parts, movedBy, vh - movedBy) : null;
+          filmParts = { at: filming.how === 'wheel' ? null : scroller.scrollTop, of: parts };
+          // What the lower half of this screen shows, piece by piece, in
+          // the page: looked at again from half a screen on (filmHalf). A
+          // page that plays its content in by the scroll often hasn't
+          // finished with what has only just come on screen (a heading
+          // whose letters light up once it is well in view, a card on its
+          // way to its place), and what crosses the bottom edge is cut by
+          // it where the next screen starts. `edge` counts the pieces that
+          // give a reason to look: one across the edge, or one not fully
+          // showing yet.
+          filmEdge = new Map();
+          let edge = 0;
+          if (filming.how === 'scroll') {
+            const at = scroller.scrollTop;
+            for (const [el, r] of parts) {
+              if (r.bottom <= vh / 2 || r.bottom - r.top > vh * 0.8) continue;
+              filmEdge.set(el, { top: r.top + at, height: r.bottom - r.top, shows: r.shows });
+              if ((r.top < vh - 2 && r.bottom > vh + 2) || (r.shows < 0.98 && r.top < vh)) edge++;
+            }
+          }
           sendResponse({
-            ok: true, calm, stuck,
+            ok: true, calm, stuck: stuck || held, strip, edge,
             moved: filming.how === 'wheel' && msg.index > 0 ? filmMoved() : null,
             sure: filming.how === 'wheel' && msg.index > 0 && !!filmMoved.sure,
             href: location.href,
@@ -4065,6 +4221,49 @@
             maxScroll: Math.max(0, scroller.scrollHeight - vh),
             times: lapTimes()
           });
+        } else if (msg.cmd === 'filmHalf') {
+          // Half a screen on from the last one shot: do the pieces in its
+          // lower half still look as they did there? The rows of this
+          // screen those that don't lie in ([from, to), a few px to
+          // spare), for the worker to shoot and draw over what it has;
+          // null when they all do.
+          lapStart();
+          walked = null;
+          scrollPage(msg.y);
+          await raf();
+          await raf();
+          hideOverlays(msg.index, true);
+          await waitForVisibleImages(400);
+          // (Until the page has stopped writing to itself: a reveal played
+          // letter by letter takes a second or two.)
+          const still = await pageStill(200, 2000);
+          hideOverlays(msg.index, true);
+          await raf();
+          const vh = window.innerHeight;
+          const at = scroller.scrollTop;
+          const shows = new Map();
+          const opacity = (el) => {
+            if (!el || el === document.documentElement) return 1;
+            if (shows.has(el)) return shows.get(el);
+            const cs = getComputedStyle(el);
+            const v = (cs.visibility === 'hidden' ? 0 : Number(cs.opacity)) * opacity(el.parentElement);
+            shows.set(el, v);
+            return v;
+          };
+          let a = Infinity, b = -Infinity;
+          for (const [el, was] of filmEdge) {
+            if (!el.isConnected) continue;
+            const r = el.getBoundingClientRect();
+            const now = opacity(el);
+            if (was.shows < 0.02 && now < 0.02) continue;
+            if (Math.abs(r.top + at - was.top) <= 1.5 && Math.abs(r.height - was.height) <= 1.5 && Math.abs(now - was.shows) <= 0.05) continue;
+            // (Where it was and where it is, as one stretch.)
+            a = Math.min(a, r.top, was.top - at);
+            b = Math.max(b, r.bottom, was.top - at + was.height);
+          }
+          lap('half');
+          const rows = b > a ? [Math.max(0, Math.floor(a) - 4), Math.min(vh, Math.ceil(b) + 4)] : null;
+          sendResponse({ ok: true, rows: rows && rows[1] - rows[0] >= 4 ? rows : null, calm: still, actualY: at, times: lapTimes() });
         } else if (msg.cmd === 'hold') {
           clockHeld = true;
           pauseClockAnimations();
