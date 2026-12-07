@@ -719,11 +719,16 @@ export function truncation(img, cap, { slack = T.truncSlack } = {}) {
   // wide). Commits before the bands capped at 60000.
   const capPx = Math.min(100000, Math.floor((2 ** 31 - 1) / 4 / img.devWidth / img.dpr));
   const least = Math.min(capPx, ...hs);
-  const short = least - img.H;
+  // A film leaves out a screen that shows nothing the one before it didn't
+  // (a section the page held with nothing left to play): the capture is
+  // shorter than the page by those screens, by design.
+  const vh = cap.prepare ? cap.prepare.viewportHeight : 868;
+  const out = (cap.warnings || []).some((w) => w.kind === 'film') ? (cap.placements || []).filter((p) => p.twin).length * vh : 0;
+  const short = least - img.H - out;
   const pass = short <= slack;
   return {
     pass, value: short,
-    detail: `capture ${img.H}px; page ${real}px scrollable, never under ${least}px during the capture (${short > 0 ? `${short}px short` : 'not short'}; fail beyond ${slack}px)`,
+    detail: `capture ${img.H}px${out ? ` and ${out}px of screens a film left out as showing nothing new` : ''}; page ${real}px scrollable, never under ${least}px during the capture (${short > 0 ? `${short}px short` : 'not short'}; fail beyond ${slack}px)`,
     flags: pass ? [] : [{ y0: Math.max(0, img.H - 4), y1: img.H, note: `capture ends at ${img.H}px; page was never shorter than ${least}px` }]
   };
 }
@@ -749,7 +754,7 @@ export async function runGeneric(img, cap) {
   const dom = cap.dom && !cap.dom.error ? cap.dom : null;
   // Everything the page had fixed to the window, before and after.
   const fixedBoxes = dom ? [...(dom.fixed || []), ...((cap.gate && cap.gate.fixed) || [])].map((f) => f.box) : null;
-  return {
+  const out = {
     'blank-band': blankBands(img, { vh, dom }),
     'repeated-overlay': repeatedOverlays(img, tiles, { fixedBoxes, vh }),
     'seam': seams(img, tiles, { placements: cap.placements }),
@@ -759,4 +764,22 @@ export async function runGeneric(img, cap) {
     'unpainted-rows': unpaintedRows(img),
     'text-same-colour': await textSameColour(img, cap)
   };
+  // A film (a page that plays by the scroll, shot a screen at a time as it
+  // shows itself): where the page held a section on screen, the shots are
+  // its stages, laid one under another. What the stages share repeats at
+  // the screen's height and one stage ends where the next begins, by
+  // design: not an overlay stamped into every tile, nor a seam.
+  // (A page moved by the wheel alone is all stages.)
+  const held = (cap.warnings || []).filter((w) => (w.kind === 'pinned-stages' && w.film) || (w.kind === 'film' && w.how === 'wheel'));
+  if (held.length) {
+    for (const k of ['repeated-overlay', 'seam']) {
+      const c = out[k];
+      const keep = c.flags.filter((f) => !held.some((h) => f.y0 >= h.y0 && f.y1 <= h.y1));
+      if (keep.length === c.flags.length) continue;
+      c.detail += `; ${c.flags.length - keep.length} cleared: between the stages of a section the page held while it was filmed`;
+      c.flags = keep;
+      c.pass = keep.length === 0;
+    }
+  }
+  return out;
 }

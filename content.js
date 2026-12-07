@@ -51,6 +51,8 @@
   let clockHeld = false;         // the worker has stopped the page's clock (background.js pageClock)
   let flowBoxes = new Map();     // element -> {top, left, width} in the page's flow, until first seen fixed (null after)
   let stickySeen = new WeakSet(); // sticky elements already sorted (settleOverlays, sortOverlays)
+  let lateSorted = new WeakSet(); // fixed elements first sorted below the top of the page
+  let filming = null;            // { how: 'scroll' | 'wheel' } while the page is captured as a film
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
@@ -1731,6 +1733,14 @@
     for (let y = 0; y < h; y += vh) {
       scroller.scrollTo(0, y);
       await sleep(60);
+      // And two frames, however long they take: on a busy machine none may
+      // come in that time, and a page that reveals its sections from a
+      // frame loop (Webflow's) then never learns this stop happened. Its
+      // loop isn't seen fading anything in, isn't let answer the tiles'
+      // scrolls later, and the sections stay hidden: www.dentiq.dental
+      // lost two of them, blank, whenever the machine was loaded.
+      await raf();
+      await raf();
       let t = performance.now();
       await waitForVisibleImages(PRESCROLL_IMAGES_MS);
       spentOn('preScrollImages', t);
@@ -2082,6 +2092,7 @@
         return;
       }
       overlays.set(el, atTop ? overlayRole(el) : lateRole(el));
+      if (!atTop) lateSorted.add(el);
     });
   }
 
@@ -2238,6 +2249,11 @@
     };
     sortOverlays(index === 0);
     for (const [el, role] of overlays) {
+      // (Filming, the page is shot as it shows itself: what it pins stays
+      // pinned, and of what turned up fixed further down only a dialog or
+      // a small thing to press is taken for a floating extra.)
+      if (filming && (role === 'flow' || role === 'content' || role === 'backdrop')) continue;
+      if (filming && role === 'extra' && lateSorted.has(el) && !filmExtra(el)) continue;
       if (role === 'flow') {
         const h = hiddenEls.find((x) => x.el === el);
         if (h) { unhide(h); hiddenEls = hiddenEls.filter((x) => x !== h); }
@@ -2693,7 +2709,13 @@
     // The same at every stage, in its markup and in what its videos and
     // canvases show.
     const shot = !!stages[0].photo;
-    const filmed = shot ? stages.some((s) => !photoSame(stages[0].photo, s.photo)) : stages.some((s) => mediaChanged(stages[0].media, s.media));
+    // (Photographs are compared over the rows that are the frame's own in
+    // all of them, and the one shown for a frame that never changes is
+    // the one with most of it clear.)
+    const c0 = shot ? Math.max(...stages.map((s) => s.clear ? s.clear[0] : 0)) : 0, c1 = shot ? Math.min(...stages.map((s) => s.clear ? s.clear[1] : 1)) : 1;
+    const alike = (a, b) => (c1 - c0 >= 0.4 ? photoSame(a.photo, b.photo, Math.ceil(c0 * 30), Math.floor(c1 * 30)) : photoSame(a.photo, b.photo));
+    const clearest = shot ? stages.reduce((m, s) => ((s.clear ? s.clear[1] - s.clear[0] : 1) > (m.clear ? m.clear[1] - m.clear[0] : 1) + 0.01 ? s : m), stages[stages.length - 1]) : stages[0];
+    const filmed = shot ? stages.some((s) => !alike(stages[0], s)) : stages.some((s) => mediaChanged(stages[0].media, s.media));
     // (A section also counts as changed when a part of it shows at one
     // stage and not at another, whatever its markup says.)
     const relooked = (a, b) => a.length !== b.length || a.some((x, k) => x[1] !== b[k][1] || x[2] !== b[k][2] || Math.abs(x[0] - b[k][0]) > 0.5);
@@ -2736,7 +2758,7 @@
     // once, as a visitor first meets it, and the space the page scrolls
     // through for the slide is taken out.
     const slide = !shot && slidesPastHeading(stages[0].places, stages[1].places);
-    const shown = slide || once ? [stages[0]] : stages.slice();
+    const shown = slide ? [stages[0]] : once ? [clearest] : stages.slice();
     spentOn('filmCompare', tq);
     const ti = performance.now();
     // The page's script may size the container by how many frames it
@@ -2755,6 +2777,8 @@
       if (b && b.width > 0 && Math.min(b.right, vw) - Math.max(b.left, 0) < b.width * 0.25) shown.splice(k, 1);
     }
     const whole = !panel && !slide && emptyTravel(frame, parent, off + h);
+    // (Photographs go below what lies over the top of the container.)
+    const lead = shot && whole ? g.lead || 0 : 0;
     if (whole) {
       // (A stage that shows what the one before it shows adds nothing.)
       for (let k = shown.length - 1; k > 0; k--) {
@@ -2762,9 +2786,9 @@
           : shown[k].html === shown[k - 1].html && !relooked(shown[k - 1].looks, shown[k].looks) && !mediaChanged(shown[k - 1].media, shown[k].media);
         if (twin) shown.splice(k, 1);
       }
-      shown.forEach((st, k) => { st.at = off + k * h; });
+      shown.forEach((st, k) => { st.at = off + lead + k * h; });
     }
-    const height = slide ? off + h : whole ? off + shown.length * h : pr.height;
+    const height = slide ? off + h : whole ? off + lead + shown.length * h : pr.height;
     parent.style.setProperty('--cleanshot-height', `${height}px`);
     parent.setAttribute('data-cleanshot-keep', '');
     const ps = getComputedStyle(parent);
@@ -2814,7 +2838,7 @@
     spentOn('filmInsert', ti);
     const top = Math.round(parent.getBoundingClientRect().top + scroller.scrollTop);
     if (slide) notes.push({ kind: 'pinned-slide', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, sliding sideways as it goes (y ${top}-${Math.round(top + pr.height)}), is shown once at its first stage, ${Math.round(pr.height - off - h)}px shorter` });
-    else if (once) notes.push({ kind: 'pinned-once', y0: top, y1: Math.round(top + height), note: `a section that stays on screen while the page scrolls past it, without changing (y ${top}-${Math.round(top + pr.height)}), is shown once (photographed), ${Math.round(travel)}px shorter` });
+    else if (once) notes.push({ kind: 'pinned-once', y0: top, y1: Math.round(top + height), note: `a section that stays on screen while the page scrolls past it, without changing (y ${top}-${Math.round(top + pr.height)}), is shown once (photographed), ${Math.round(travel - lead)}px shorter` });
     else notes.push({ kind: 'pinned-stages', y0: top, y1: Math.round(top + height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, changing as it goes (y ${top}-${Math.round(top + height)}), is shown as ${shown.length} ${panel ? 'copies down its column' : shown.length === 1 ? 'screen' : 'screens'}, one for each stage${shot ? ' (photographed)' : ''}` });
   }
 
@@ -2835,7 +2859,23 @@
     if (g.panel || g.n > 8 || photos + g.n > MAX_PHOTOS) return null;
     stickyHeaders.delete(frame);
     let shots = await photoStages(frame, g);
+    // How far the section before lies over the top of the frame's
+    // container in the page's flow (it covers the frame's place for that
+    // much of the scroll, then slides off): by where its edge was in the
+    // first shot with most of the frame clear, and how far the page had
+    // scrolled by then. The stages are laid out below it (layStages).
+    g.lead = 0;
+    if (shots) {
+      const k = shots.findIndex((st) => st.clear[1] - st.clear[0] > 0.5);
+      if (k >= 0) {
+        const by = (st) => st.at - g.off;
+        g.lead = Math.round(shots[k].clear[0] > 0.02 ? shots[k].clear[0] * g.h + by(shots[k]) : k > 0 ? Math.min(by(shots[k]), g.h + by(shots[k - 1])) : 0);
+      }
+    }
     if (shots) shots = shots.filter((st) => !photoBlank(st.photo));
+    // (A stage at which another section still lies over half the frame or
+    // more is that section's picture: left out, unless that leaves none.)
+    if (shots && shots.some((st) => st.clear[1] - st.clear[0] > 0.5)) shots = shots.filter((st) => st.clear[1] - st.clear[0] > 0.5);
     if (!shots || !shots.length) return null;
     if (shots.length < g.n) shots.forEach((st, k) => { st.at = g.off + g.travel * k / Math.max(1, shots.length - 1); });
     return shots;
@@ -2960,11 +3000,36 @@
     for (let i = 0; i < a.length; i++) { if (a[i] < lo) lo = a[i]; if (a[i] > hi) hi = a[i]; }
     return hi - lo < 10;
   };
-  const photoSame = (a, b) => {
+  // (Over the marks' rows [r0, r1): all thirty unless said.)
+  const photoSame = (a, b, r0 = 0, r1 = 30) => {
     let d = 0;
-    for (let i = 0; i < a.length; i++) d += Math.abs(a[i] - b[i]);
-    return d / a.length < 3;
+    for (let i = r0 * 48; i < r1 * 48; i++) d += Math.abs(a[i] - b[i]);
+    return r1 > r0 && d / ((r1 - r0) * 48) < 3;
   };
+  // How much of a pinned frame's place on screen is the frame's to show
+  // at this stage: the rows of the box (as fractions of it, [from, to))
+  // not covered by another part of the page. The section before a pinned
+  // one can still lie over it when it first sticks, and slide off it like
+  // a curtain (attio.com's dark "Build anything" block over its quote);
+  // a shot of the place then shows that section, not a stage of the
+  // frame. What sits in the frame's own container is the frame's.
+  function stageClear(frame, box) {
+    const own = (el) => !el || frame.contains(el) || el.contains(frame) || (frame.parentElement && frame.parentElement.contains(el));
+    const rows = Math.max(1, Math.floor(box.height / 24));
+    const clear = [];
+    for (let k = 0; k < rows; k++) {
+      const y = box.top + (k + 0.5) * box.height / rows;
+      let mine = 0;
+      for (const f of [0.25, 0.5, 0.75]) if (own(document.elementFromPoint(box.left + box.width * f, y))) mine++;
+      clear.push(mine >= 2);
+    }
+    // (The longest run of the frame's own rows.)
+    let best = [0, 0], from = -1;
+    for (let k = 0; k <= rows; k++) {
+      if (k < rows && clear[k]) { if (from < 0) from = k; } else if (from >= 0) { if (k - from > best[1] - best[0]) best = [from, k]; from = -1; }
+    }
+    return [best[0] / rows, best[1] / rows];
+  }
   async function photoStages(frame, g) {
     const { stick, off, h, travel, n, pageTop, pr } = g;
     const vw = document.documentElement.clientWidth;
@@ -2994,6 +3059,7 @@
         box = { top: t, left: l, width: Math.min(vw, b.right) - l, height: Math.min(window.innerHeight, b.bottom) - t };
         if (box.width < 50 || box.height < 50) return null;
       }
+      const clear = stageClear(frame, box);
       const c = await shootBand(box.top, box.left, box.width, box.height);
       spentOn('filmShots', tp);
       if (!c) return null;
@@ -3003,7 +3069,7 @@
       for (const [p, v] of [['display', 'block'], ['width', `${box.width}px`], ['height', `${box.height}px`], ['max-width', 'none'], ['margin', '0']]) c.style.setProperty(p, v, 'important');
       const node = document.createElement('div');
       node.appendChild(c);
-      out.push({ at: off + travel * k / (n - 1), node, photo: photoMarks(c), html: '', looks: [], places: new Map(), media: { videos: [], canvases: [], unknown: false, clock: [] },
+      out.push({ at: off + travel * k / (n - 1), node, photo: photoMarks(c), clear, html: '', looks: [], places: new Map(), media: { videos: [], canvases: [], unknown: false, clock: [] },
         frameLook: { opacity: 1, transform: 'none', translate: 'none', left: box.left, width: box.width }, box: null });
     }
     return out;
@@ -3605,6 +3671,9 @@
     releaseFirstLooks();
     firstLooks = new Map();
     stickySeen = new WeakSet();
+    lateSorted = new WeakSet();
+    filming = null;
+    filmNoted = [];
     anchors = [];
     stickyHeaders = new Set();
     overlays = new Map();
@@ -3612,6 +3681,270 @@
     styleEl = null;
     scroller.scrollTo(0, originalScrollY);
   }
+
+  // A page that plays by the scroll, captured as a film. Some pages aren't
+  // a tall sheet moved past the window, but a show the window watches: one
+  // canvas fixed to the window draws the scene for wherever the scroll is
+  // (lenis.darkroom.engineering's chrome hand, behind every section), the
+  // page's colours turn with it, and nothing of that can be put into the
+  // page's flow or copied: the capture came out black where the scene was,
+  // with the sections' text missing. Others don't scroll at all: the
+  // document is one screen tall, and a script moves the content, or flies a
+  // camera, by the wheel (lusion.co, www.igloo.inc), so the capture was the
+  // first screen and nothing else. Such a page is captured the way a
+  // visitor sees it: left to run, moved one screen at a time, by scrolling
+  // it or by turning the wheel for it, and the window shot each time once
+  // it holds still. The worker lays the shots one under another (see
+  // stitchFilm in background.js). Where the page scrolls its content past,
+  // they join into the page; where it holds a section and plays it, they
+  // are its stages, one for each screen of scrolling.
+
+  // A canvas fixed to the window, over half of it, with something drawn on
+  // it. (Read in a frame callback, after the page's own: a WebGL canvas
+  // keeps its picture only through the frame that drew it. One that can't
+  // be read counts as drawn.)
+  async function fixedScene() {
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const fixed = (el) => {
+      for (let a = el; a && a !== document.documentElement; a = a.parentElement) {
+        if (getComputedStyle(a).position === 'fixed') return true;
+      }
+      return false;
+    };
+    const big = allElements().filter((c) => {
+      if (c.tagName !== 'CANVAS') return false;
+      const r = c.getBoundingClientRect();
+      const w = Math.min(vw, r.right) - Math.max(0, r.left), h = Math.min(vh, r.bottom) - Math.max(0, r.top);
+      return w > 0 && h > 0 && w * h >= vw * vh * 0.5 && fixed(c) &&
+        (!c.checkVisibility || c.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+    });
+    if (!big.length) return false;
+    // (Shrunk with every pixel counted: a scene of thin lines, or one
+    // small mark, falls between the points a quick shrink picks.)
+    const probe = document.createElement('canvas');
+    probe.width = 64;
+    probe.height = 40;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    for (let k = 0; k < 3; k++) {
+      await raf();
+      for (const c of big) {
+        try {
+          ctx.clearRect(0, 0, 64, 40);
+          if (c.width && c.height) ctx.drawImage(c, 0, 0, 64, 40);
+          const px = ctx.getImageData(0, 0, 64, 40).data;
+          for (let i = 3; i < px.length; i += 4) if (px[i] > 0) return true;
+        } catch (_) { return true; }
+      }
+    }
+    return false;
+  }
+
+  // Turn the wheel for the page: the events a visitor's wheel sends, to
+  // whatever is under the middle of the window, from where they bubble up
+  // to the document and the window. Scripts that move a page by the wheel
+  // read the distance from them and don't ask whether a hand sent them.
+  async function wheelBy(dy) {
+    const x = Math.round(document.documentElement.clientWidth / 2), y = Math.round(window.innerHeight / 2);
+    // (The innermost thing there, as for a real wheel: a scene's canvas can
+    // sit in a shadow root, www.igloo.inc's, and listens there itself.)
+    let el = document.elementFromPoint(x, y) || document.body;
+    for (let root = shadowOf(el), k = 0; root && k < 8; root = shadowOf(el), k++) {
+      const inner = root.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    for (let left = dy; Math.abs(left) > 0.5;) {
+      const d = Math.sign(left) * Math.min(100, Math.abs(left));
+      left -= d;
+      try {
+        // (False when a script took the turn for itself: it moves the page.)
+        if (!el.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y }))) wheelBy.taken = true;
+      } catch (_) {}
+      await sleep(16);
+    }
+  }
+
+  // The page has stopped writing to itself: nothing changed in it for a
+  // moment (a script easing things towards the scroll position writes every
+  // frame until it arrives), and what was fading or sliding in has arrived.
+  // False when it was still at it after `maxMs`. What a canvas draws isn't
+  // seen from here: the worker settles that by sight, shot against shot.
+  function pageStill(minMs, maxMs) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      let last = t0;
+      const mo = new MutationObserver((list) => {
+        if (list.some((m) => { const t = m.target.nodeType === 1 ? m.target : m.target.parentElement; return !(t && restless.has(t)); })) last = performance.now();
+      });
+      mo.observe(document.documentElement, { subtree: true, attributes: true, childList: true, characterData: true });
+      const tick = () => {
+        const now = performance.now();
+        if (finishAnimations(document, true)) last = now;
+        if ((now - last >= 150 && now - t0 >= minMs) || now - t0 >= maxMs) {
+          mo.disconnect();
+          resolve(now - t0 < maxMs);
+          return;
+        }
+        setTimeout(tick, 50);
+      };
+      setTimeout(tick, 50);
+    });
+  }
+
+  // How far a turn of the wheel moved the page's content up, in px: pieces
+  // of it noted across the screen before the turn, and where they are
+  // after. A script makes what it will of a turn (its own speed, its own
+  // end), so the distance is read off the page rather than assumed. Null
+  // when too few pieces agree: the page isn't moved as a sheet there (a
+  // scene flown through, slides that take turns).
+  let filmNoted = [];
+  function filmNote() {
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const seen = new Set();
+    filmNoted = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 7; col++) {
+        const el = document.elementFromPoint(vw * (col + 0.5) / 7, vh * (row + 0.5) / 8);
+        if (!el || seen.has(el) || el === document.body || el === document.documentElement) continue;
+        seen.add(el);
+        const r = el.getBoundingClientRect();
+        if (r.height === 0 || r.height > vh * 1.5) continue;
+        filmNoted.push({ el, top: r.top });
+      }
+    }
+  }
+  function filmMoved() {
+    const deltas = filmNoted.filter((a) => a.el.isConnected).map((a) => ({ a, r: a.el.getBoundingClientRect() }))
+      .filter(({ r }) => r.height > 0).map(({ a, r }) => a.top - r.top).sort((p, q) => p - q);
+    filmMoved.sure = false;
+    if (deltas.length < 4) return null;
+    const mid = deltas[deltas.length >> 1];
+    const agree = deltas.filter((d) => Math.abs(d - mid) <= 2).length;
+    // (Nearly all of them: the page moved as one sheet.)
+    filmMoved.sure = agree >= Math.max(6, deltas.length * 0.7);
+    return agree >= Math.max(4, deltas.length / 2) ? Math.round(mid) : null;
+  }
+
+  // The page eases its content towards where the wheel sent it (lusion.co
+  // takes over a second and a half): wait until it has arrived, by the
+  // pieces noted, before the screen is measured and shot. Nothing to go by
+  // (a scene on a canvas): the worker settles it by sight.
+  async function wheelArrived() {
+    const t0 = performance.now();
+    for (let was = filmMoved(), same = 0; performance.now() - t0 < 4000;) {
+      await sleep(100);
+      const m = filmMoved();
+      if (m == null && performance.now() - t0 >= 600) break;
+      same = m != null && was != null && Math.abs(m - was) < 1 ? same + 1 : 0;
+      if (same >= 3) break;
+      was = m;
+    }
+  }
+
+  // (Of what turned up fixed while a film was shot.)
+  function filmExtra(el) {
+    if (el.matches(DIALOG) || isScrimOrDialog(el)) return true;
+    const r = el.getBoundingClientRect();
+    return r.width * r.height < document.documentElement.clientWidth * window.innerHeight * 0.15 && pressable(el);
+  }
+
+  // What about the page says it plays by the scroll: a script that eases
+  // its scrolling (known by the marks the common ones leave), sections
+  // stuck to the window through a scroll distance of their own (cards of a
+  // deck aside), sections a script pins.
+  function filmFacts() {
+    const vh = window.innerHeight;
+    const root = document.documentElement;
+    const smooth = /\b(lenis|has-scroll-smooth|locomotive)/.test(root.className + ' ' + document.body.className) ||
+      !!document.querySelector('[data-scroll-container], #smooth-wrapper, [data-lenis-prevent], [data-scroll-section]');
+    let stuck = 0;
+    for (const el of document.querySelectorAll('body *')) {
+      const cs = getComputedStyle(el);
+      if (cs.position !== 'sticky') continue;
+      const r = el.getBoundingClientRect();
+      const p = el.parentElement && el.parentElement.getBoundingClientRect();
+      if (r.height >= vh * 0.6 && r.width >= document.documentElement.clientWidth * 0.5 && p && p.height - r.height >= vh * 0.5 && !inStickyDeck(el)) stuck++;
+    }
+    return { smooth, stuck, spacers: document.querySelectorAll('.pin-spacer').length };
+  }
+
+  // Whether this page is one to film, and how it is moved.
+  async function filmProbe() {
+    wheelBy.taken = false;
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    if (scroller.scrollHeight > vh + 10) {
+      const facts = filmFacts();
+      // A page that eases its scrolling and pins section after section is
+      // choreographed from end to end: its script carries the sections on
+      // and off the screen from positions it measured when the page
+      // loaded (www.agcsf.com: six of them on a sideways conveyor), and
+      // laid out as a sheet they came out empty or cut. Filmed.
+      if (facts.smooth && facts.stuck >= 3) return { how: 'scroll', why: 'pinned', ...facts };
+      if (!(await fixedScene())) return { how: null, why: 'scene', ...facts };
+      // (Still there a screen and a half down: a scene behind the first
+      // screen only is part of that screen.)
+      const y0 = scroller.scrollTop;
+      scroller.scrollTo(0, y0 + Math.round(vh * 1.5));
+      await sleep(250);
+      const stays = scroller.scrollTop > y0 + vh && await fixedScene();
+      scroller.scrollTo(0, y0);
+      await sleep(250);
+      // A scene behind a page that is otherwise a sheet (www.tribe.ai's
+      // orbits behind its text and cards) is a backdrop: the usual capture
+      // carries it along. With sections pinned to the window over it, the
+      // page is a show the scene is part of (lenis.darkroom.engineering:
+      // the hand turns, the colours change, the sections play): filmed.
+      return { how: stays && facts.stuck + facts.spacers > 0 ? 'scroll' : null, why: 'scene', scene: !!stays, ...facts };
+    }
+    // One screen tall. A box inside it that scrolls is the page (see
+    // unwrapInnerScroller); otherwise see whether the wheel moves it.
+    if (allElements().some((el) => /(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 50)) return null;
+    const shot = async () => { const c = await shootBand(0, 0, vw, vh); return c && photoMarks(c); };
+    const diff = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) d += Math.abs(a[i] - b[i]); return d / a.length; };
+    const a = await shot();
+    if (!a) return null;
+    await sleep(900);
+    const b = await shot();
+    if (!b) return null;
+    // (Two turns: a scene flown through with some weight to it,
+    // www.igloo.inc's, hardly stirs on the first.
+    // And time to answer: what a canvas does isn't seen from here.)
+    filmNote();
+    await wheelBy(vh);
+    await pageStill(700, 1500);
+    await wheelBy(vh);
+    await pageStill(1200, 1800);
+    const down = filmMoved();
+    const c = await shot();
+    // And back as far: a scene that goes round has no top to stop at. A
+    // page whose content moved has one: turned back until it moves no
+    // further (its script may make more of a turn one way than the other).
+    filmNote();
+    await wheelBy(-2 * vh);
+    await wheelArrived();
+    for (let k = 0; down != null && Math.abs(down) >= 2 && k < 6; k++) {
+      filmNote();
+      await wheelBy(-vh);
+      await wheelArrived();
+      const m = filmMoved();
+      if (m == null || Math.abs(m) < 2) break;
+    }
+    await pageStill(300, 1500);
+    if (!c) return null;
+    // (Against what it does left alone: a slideshow or a video changes the
+    // screen with no wheel turned.)
+    const idle = diff(a, b), moved = diff(b, c);
+    // Or the page says so itself: a script that cancels the turns of the
+    // wheel keeps them for its own use. (By looks alone a grey scene flown
+    // through, www.igloo.inc's, changes no more than it stirs left alone.)
+    const taken = !!wheelBy.taken;
+    return { how: taken || (moved >= 3 && moved >= idle * 2) ? 'wheel' : null, why: 'wheel', idle: Math.round(idle * 10) / 10, moved: Math.round(moved * 10) / 10, taken };
+  }
+
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {
@@ -3627,6 +3960,111 @@
           await prefilm();
           lap('prefilm');
           sendResponse({ ok: true, filmed: prefilmed.length, times: lapTimes() });
+        } else if (msg.cmd === 'filmProbe') {
+          const film = await filmProbe().catch(() => null);
+          sendResponse({ ok: true, film });
+        } else if (msg.cmd === 'filmStart') {
+          lapStart();
+          originalScrollY = scroller.scrollTop || window.scrollY || 0;
+          // (A page that scrolls a box inside it is handed its scrolling
+          // back first, as for the usual capture.)
+          unlockScroll();
+          unwrapInnerScroller();
+          // (Asked for without saying how: by scrolling, if the page scrolls.)
+          const how = msg.how === 'auto' ? (scroller.scrollHeight > window.innerHeight + 10 ? 'scroll' : 'wheel') : msg.how;
+          filming = { how };
+          pauseLoopingAnimations();
+          injectStyle();
+          if (how === 'scroll') scroller.scrollTo(0, 0);
+          await raf();
+          await raf();
+          await waitForFonts();
+          findStickyHeaders();
+          // What sticks beside the page's content, or over it card by card,
+          // has a place of its own in the page's flow and goes back there,
+          // as in the usual capture: a heading stuck beside a list would
+          // repeat on every screen of the film, and a deck's cards lie one
+          // over another (www.tribe.ai, filmed for the scene it draws
+          // behind the page). A section pinned to the whole window stays:
+          // that one plays, and the screens are its stages.
+          for (const el of allElements()) {
+            const cs = getComputedStyle(el);
+            if (cs.position !== 'sticky') continue;
+            stickySeen.add(el);
+            if (floatsLow(el, cs)) overlays.set(el, 'extra');
+            else if (!inHeaderZone(el) && (!isPinnedSection(el) || inStickyDeck(el))) el.setAttribute('data-cleanshot-unstick', '');
+          }
+          sortOverlays(true);
+          lap('filmStart');
+          sendResponse({
+            ok: true,
+            how,
+            pageHeight: Math.min(pageHeight(), MAX_PAGE_HEIGHT),
+            viewportHeight: window.innerHeight,
+            pageWidth: document.documentElement.clientWidth,
+            dpr: window.devicePixelRatio || 1,
+            times: lapTimes()
+          });
+        } else if (msg.cmd === 'filmFrame') {
+          lapStart();
+          walked = null;
+          covered = [];
+          if (filming.how === 'scroll') scrollPage(msg.y);
+          else if (msg.index > 0) {
+            filmNote();
+            await wheelBy(msg.wheel || window.innerHeight);
+            await wheelArrived();
+          }
+          await raf();
+          await raf();
+          lap('scroll');
+          hideOverlays(msg.index, true);
+          await waitForVisibleImages(800);
+          lap('images');
+          // (A page moved by the wheel has been waited for already.)
+          const still = await pageStill(250, filming.how === 'wheel' && msg.index > 0 ? 500 : 1500);
+          lap('still');
+          await waitForVisibleImages(800);
+          hideOverlays(msg.index, true);
+          await raf();
+          await raf();
+          lap('frames');
+          // (Nothing on screen that changes without the page being written
+          // to: one shot is enough for the worker.)
+          const vh = window.innerHeight;
+          const calm = still && !allElements().some((el) => {
+            if (!/^(CANVAS|VIDEO|IFRAME)$/.test(el.tagName)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 40 && r.height >= 40 && r.bottom > 0 && r.top < vh && (!el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+          });
+          // Something the page holds in place over the scroll here (a
+          // section stuck to the window, a panel a script fixed there
+          // since the top): this screen is a stage of it, not a stretch
+          // of the page's flow.
+          const vw = document.documentElement.clientWidth;
+          const stuck = filming.how === 'wheel' || allElements().some((el) => {
+            const cs = getComputedStyle(el);
+            if (cs.position !== 'sticky' && !(cs.position === 'fixed' && lateSorted.has(el))) return false;
+            if (stickyHeaders.has(el) || el.hasAttribute('data-cleanshot-hide') || /^(nav|extra)$/.test(overlays.get(el) || '')) return false;
+            const r = el.getBoundingClientRect();
+            const w = Math.min(vw, r.right) - Math.max(0, r.left), h = Math.min(vh, r.bottom) - Math.max(0, r.top);
+            if (w <= 0 || h <= 0 || w * h < vw * vh * 0.04) return false;
+            if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+            if (cs.position === 'fixed') return true;
+            // (Stuck: at its sticking place, its parent's top gone past it.)
+            const top = parseFloat(cs.top);
+            return Number.isFinite(top) && Math.abs(r.top - top) <= 2 && el.parentElement && el.parentElement.getBoundingClientRect().top < r.top - 2;
+          });
+          sendResponse({
+            ok: true, calm, stuck,
+            moved: filming.how === 'wheel' && msg.index > 0 ? filmMoved() : null,
+            sure: filming.how === 'wheel' && msg.index > 0 && !!filmMoved.sure,
+            href: location.href,
+            actualY: scroller.scrollTop || window.scrollY || 0,
+            pageHeight: pageHeight(),
+            maxScroll: Math.max(0, scroller.scrollHeight - vh),
+            times: lapTimes()
+          });
         } else if (msg.cmd === 'hold') {
           clockHeld = true;
           pauseClockAnimations();

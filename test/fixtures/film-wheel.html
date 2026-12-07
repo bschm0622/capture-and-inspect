@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a page that doesn't scroll, moved by the wheel</title>
+<!-- The document is one screen tall and can't scroll. Bands 0-19 (4000px)
+     sit in a track that a script moves by the wheel: each turn is added
+     to where the track should be (and kept from the browser), and every
+     frame the track is eased a little closer, as on lusion.co. A capture
+     that scrolls the document gets the first screen and nothing else. The
+     page is turned by the wheel instead, a screen at a time, and the
+     screens laid one under another: all twenty bands, once each, in order,
+     and the capture as tall as the track. A header bar (cyan), fixed,
+     belongs at the top only. -->
+<style>
+  html,body{margin:0;height:100%;overflow:hidden}
+  #track{position:fixed;top:0;left:0;width:100%;will-change:transform}
+  header{position:fixed;top:0;left:0;right:0;height:56px;background:rgb(0,200,200);z-index:9;font:15px/56px sans-serif}
+  header a{margin:0 16px;color:#033}
+</style>
+<script src="bands.js"></script>
+<header><a href="#a">Work</a><a href="#b">About</a><a href="#c">Contact</a></header>
+<div id="track"></div>
+<script>
+  const track = document.getElementById('track');
+  addBands(track, 0, 20);
+  let want = 0, at = 0;
+  addEventListener('wheel', (e) => {
+    e.preventDefault();
+    want = Math.max(0, Math.min(20 * BAND - innerHeight, want + e.deltaY));
+  }, { passive: false });
+  const tick = () => {
+    at += (want - at) * 0.12;
+    if (Math.abs(want - at) < 0.05) at = want;
+    track.style.transform = `translate3d(0,${-at.toFixed(2)}px,0)`;
+    requestAnimationFrame(tick);
+  };
+  tick();
+</script>

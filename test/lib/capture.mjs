@@ -503,8 +503,12 @@ export async function captureSite(extDir, site, { headless = true, timeoutMs = 2
     out.placements = res.placements;
     out.canvas = res.canvas;
     out.draws = res.draws;
-    const prep = res.messages.find((m) => m.cmd === 'prepare');
+    // (A page captured as a film is prepared by 'filmStart' instead.)
+    const prep = res.messages.find((m) => m.cmd === 'prepare') || res.messages.find((m) => m.cmd === 'filmStart');
     out.prepare = prep && prep.resp;
+    // Whether the extension filmed the page, and what it went by.
+    const probe = res.messages.find((m) => m.cmd === 'filmProbe');
+    out.film = probe && probe.resp ? probe.resp.film || null : null;
     const wake = res.messages.find((m) => m.cmd === 'wake');
     out.wake = wake ? wake.resp : null;
     // Time spent in the page: waking it, preparing it, and every tile

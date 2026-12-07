@@ -871,6 +871,292 @@ async function stitchTiles(tab, info) {
   return { image, tileCount: placements.filter((p) => !p.retake).length, warnings, placements };
 }
 
+// A film: the capture of a page that plays by the scroll (see filmProbe in
+// content.js). The page is left running and moved a screen at a time; each
+// screen is shot once it holds still and the shots are laid one under
+// another, whole. No overlap and no matching: where the page scrolls its
+// content past the window, shots a screen apart join into the page as it
+// is; where it holds a section and plays it, they are that section's
+// stages, in order.
+//
+// A screen counts as still when two shots of it in a row agree (a canvas
+// eased towards the scroll position, a scene still loading, are seen only
+// by sight), within a few shots: a scene that never rests is taken as it
+// is. A shot that shows what the one before it showed, although the page
+// moved a screen, is a section held with nothing left to play: shown once.
+// A page moved by the wheel has no height to say where it ends: it ends
+// when turning the wheel changes nothing any more.
+const FILM_SETTLE_SHOTS = 3;
+const FILM_WHEEL_FRAMES = 30;
+// (A scene with nothing in it to say how far it has moved, or whether it
+// has come to its end: a canvas flown through.)
+const FILM_SCENE_FRAMES = 16;
+const FILM_W = 64, FILM_H = 40, FILM_BLOCK = 4;
+
+function filmMarks(bmp) {
+  return lumaGrid(bmp, FILM_W, FILM_H);
+}
+
+// Two shots compared in blocks: how many show something (`textured`), how
+// many of those are the same in both (`held`), and how many blocks changed
+// at all.
+function filmCompare(a, b) {
+  let textured = 0, held = 0, changed = 0, all = 0;
+  for (let i = 0; i < a.length; i++) all += Math.abs(a[i] - b[i]);
+  for (let by = 0; by < FILM_H; by += FILM_BLOCK) {
+    for (let bx = 0; bx < FILM_W; bx += FILM_BLOCK) {
+      let lo = 255, hi = 0, d = 0;
+      for (let y = by; y < by + FILM_BLOCK; y++) {
+        for (let x = bx; x < bx + FILM_BLOCK; x++) {
+          const i = y * FILM_W + x;
+          lo = Math.min(lo, a[i], b[i]);
+          hi = Math.max(hi, a[i], b[i]);
+          d += Math.abs(a[i] - b[i]);
+        }
+      }
+      d /= FILM_BLOCK * FILM_BLOCK;
+      const same = d < 4;
+      if (!same) changed++;
+      if (hi - lo >= 16) { textured++; if (same) held++; }
+    }
+  }
+  return { textured, held, changed, diff: all / a.length };
+}
+
+// Whether a shot shows, moved up by `moved` CSS px, what the shot before it
+// showed: the rows they would share, compared a row at a time (grids of one
+// row for every two CSS px). Most rows must agree, so something animated
+// across part of the screen doesn't count against it.
+const SHIFT_PX = 2;
+function filmShifted(a, b, w, h, moved) {
+  const d = Math.round(moved / SHIFT_PX);
+  if (h - d < 12) return false;
+  let ok = 0, textured = 0;
+  for (let y = 0; y + d < h; y++) {
+    let sum = 0;
+    const p = (y + d) * w, q = y * w;
+    for (let x = 0; x < w; x++) sum += Math.abs(a[p + x] - b[q + x]);
+    if (sum / w < 5) ok++;
+    if (rowStd(b, w, y) > 8) textured++;
+  }
+  return ok >= (h - d) * 0.7 && textured >= 6;
+}
+
+async function stitchFilm(tab, info) {
+  const { viewportHeight: vh, pageWidth, dpr, how } = info;
+  const warnings = [];
+  const placements = [];
+  const scale = dpr;
+  const width = Math.round(pageWidth * scale);
+  const cap = Math.min(MAX_PAGE_HEIGHT, Math.floor(MAX_IMAGE_BYTES / 4 / width / scale));
+  const bandRows = Math.max(1, Math.min(MAX_CANVAS_SIDE, Math.floor(MAX_CANVAS_AREA / width)));
+  const bands = [];
+  const allocated = () => (bands.length ? bands[bands.length - 1].top + bands[bands.length - 1].canvas.height : 0);
+  const allocate = (rows) => {
+    const last = bands[bands.length - 1];
+    if (last && last.canvas.height < bandRows && allocated() < rows) {
+      const c = new OffscreenCanvas(width, Math.min(bandRows, rows - last.top));
+      const x = c.getContext('2d');
+      x.drawImage(last.canvas, 0, 0);
+      last.canvas = c; last.ctx = x;
+      c.bandTop = last.top;
+    }
+    while (allocated() < rows) {
+      const top = allocated();
+      const c = new OffscreenCanvas(width, Math.min(bandRows, rows - top));
+      c.bandTop = top;
+      bands.push({ canvas: c, ctx: c.getContext('2d'), top });
+    }
+  };
+  // Rows [cut, vh) of a shot (CSS px), drawn at `at` in the capture.
+  // (Room is added several screens at a time: a band that grows is copied.)
+  const paint = (bmp, cut, at) => {
+    const from = Math.round(at * scale), to = Math.round((at + vh - cut) * scale);
+    if (allocated() < to) allocate(Math.min(Math.round(cap * scale), to + Math.round(8 * vh * scale)));
+    for (const b of bands) {
+      const a = Math.max(from, b.top), z = Math.min(to, b.top + b.canvas.height);
+      if (z <= a) continue;
+      b.ctx.drawImage(bmp, 0, Math.round(cut * dpr) + (a - from), bmp.width, z - a, 0, a - b.top, width, z - a);
+    }
+  };
+
+  // The screen, shot until two shots in a row agree.
+  let restless = 0;
+  const shoot = async (calm, known) => {
+    let bmp = null, marks = null, still = !!calm, n = 0;
+    // (A scene that never rests, a hand turning in the air, is given a
+    // moment to catch up with the scroll and taken as it is.)
+    //
+    // A page moved by the wheel has only its looks to say whether a turn
+    // moved it, so there a restless scene is still shot twice: how much it
+    // changes from one shot to the next, left alone, is what a turn of the
+    // wheel must beat to count as having moved anything (`noise`).
+    // (Not when the page's own content says how far it moved.)
+    const most = calm ? 1 : restless >= 2 ? (how === 'wheel' && !known ? 2 : 1) : FILM_SETTLE_SHOTS;
+    if (!calm && restless >= 2) await wait(350);
+    let noise = 0;
+    while (n < most) {
+      const b = await dataUrlToBitmap(await throttledCapture(tab.windowId));
+      const m = filmMarks(b);
+      n++;
+      if (bmp) bmp.close();
+      const c = marks ? filmCompare(marks, m) : null;
+      bmp = b; marks = m;
+      if (c) noise = c.diff;
+      if (c && c.changed <= 3) { still = true; break; }
+    }
+    restless = still ? 0 : restless + 1;
+    return { bmp, marks, still, shots: n, noise: still ? 0 : noise, grid: how === 'wheel' ? lumaGrid(bmp, sw, sh) : null };
+  };
+  const sw = Math.max(8, Math.round(pageWidth / 8)), sh = Math.round(vh / SHIFT_PX);
+  let prevGrid = null;
+  // A page moved by the wheel is turned a screen at a time and each shot
+  // drawn whole: where the page moves its content as a sheet, a screen for
+  // a screen's turn, the shots join; where it plays a scene, they are its
+  // stages. Two things are read off the page itself (filmMoved in
+  // content.js), since a script makes what it will of a turn. A turn that
+  // moved the content less than a screen (the page at its end, or one that
+  // moves slower than the wheel), by the word of nearly all the pieces
+  // noted or else with the shot showing the rest of the last one: only
+  // the new rows are drawn. A turn that moved it further than a screen
+  // passed over part of the page: the turns are made smaller.
+  let wheel = vh;
+  const total = how === 'scroll' ? Math.max(1, Math.ceil(Math.min(info.pageHeight, cap) / vh)) : FILM_WHEEL_FRAMES;
+  if (how === 'scroll') allocate(Math.round(Math.min(info.pageHeight + vh, cap) * scale));
+  let cursor = 0;      // CSS px of the capture painted so far
+  let kept = null;     // marks of the last shot drawn
+  let y = 0, prevY = -vh;
+  let twins = 0, dropped = 0, unsettled = 0, skippedPx = 0, href = null, first = null;
+  let sheet = false;   // the page's own content has been seen to move: it has an end to reach
+  const waiting = [];  // shots that showed too little new to say, until a later one says
+  const held = [];     // [top, bottom] of runs of shots the page held a section through (CSS px of the capture)
+  let run = null, wasStuck = false;
+  for (let i = 0; i < total + 4; i++) {
+    if (perf) perf.cur = perf.tiles[i] || (perf.tiles[i] = { at: now() - perf.t0 });
+    setBadge(how === 'scroll' ? `${Math.min(i + 1, total)}/${total}` : `${i + 1}`, '#555');
+    notify({ phase: 'tile', index: i, total: how === 'scroll' ? total : Math.max(total, i + 1) });
+    let t = now();
+    const res = await sendToTab(tab.id, { cmd: 'filmFrame', index: i, y, wheel });
+    if (!res || !res.ok) throw new Error(res && res.error || 'film frame failed');
+    t = spent('tileMsg', t);
+    if (perf) perf.cur.page = res.times;
+    // The wheel took the page somewhere else (the next page of a site
+    // that turns its pages by it), or back to its start: the end.
+    if (how === 'wheel' && i > 0 && ((href && res.href !== href) || (res.moved != null && res.moved < -vh))) break;
+    href = res.href;
+    const { bmp, marks, still, shots, noise, grid } = await shoot(res.calm, res.moved != null && Math.abs(res.moved) >= 2);
+    if (!still) unsettled++;
+    // (At the bottom the page stops short of a whole screen: only the rows
+    // under the last shot's are new.)
+    let cut = how === 'scroll' && i > 0 ? Math.max(0, Math.min(vh, Math.round(prevY + vh - res.actualY))) : 0;
+    const cmp = kept ? filmCompare(kept, marks) : null;
+    // (Moved by the wheel: no more changed than the scene changes by itself.)
+    // (Unless the page's own content says it moved.)
+    const known = res.moved != null && Math.abs(res.moved) >= 2;
+    const exact = !!cmp && cut === 0 && cmp.changed <= 3 && (how === 'wheel' ? !known : cmp.textured > 0);
+    // A scene that never rests, changed by no more than it changes left
+    // alone: nothing new, as far as looks can say. They can't say much
+    // (flown through, a grey scene changes little more: www.igloo.inc's),
+    // so such a shot waits: drawn after all if a later one shows the
+    // wheel is still taking the page somewhere, left out if it was the end.
+    const calmish = noise <= 12;
+    const faint = !exact && how === 'wheel' && !!cmp && !known && noise > 0 && cmp.diff <= noise * (calmish ? 1.2 : 1);
+    const twin = exact || faint;
+    if (known) sheet = true;
+    // (Round to where it began: the end as well.)
+    const lap = how === 'wheel' && i >= 4 && !known && first && calmish && filmCompare(first, marks).diff <= Math.max(2, noise * 1.2);
+    let moved = null;
+    if (how === 'wheel' && i > 0 && !twin) {
+      moved = res.moved;
+      if (moved != null && moved >= 2) {
+        if (moved < vh - 2 && (res.sure || (moved < vh - 24 && filmShifted(prevGrid, grid, sw, sh, moved)))) {
+          cut = vh - moved;
+          // (Back towards a screen a turn, unless this was the page's last
+          // short step.)
+          if (moved >= wheel * 0.5) wheel = Math.round(Math.max(100, Math.min(vh, wheel * (vh - 20) / moved)));
+        } else if (moved > vh * 1.05) {
+          skippedPx += moved - vh;
+          wheel = Math.round(Math.max(100, Math.min(vh, wheel * vh / moved)));
+        }
+      }
+    }
+    if (grid) prevGrid = grid;
+    const last = how === 'scroll' ? res.actualY >= res.maxScroll - 1 : false;
+    if (lap) {
+      bmp.close();
+      break;
+    }
+    if (twin) {
+      twins++;
+      dropped++;
+      placements.push({ index: i, y, actualY: res.actualY, twin: true, faint, shots, noise: Math.round(noise * 10) / 10, diff: Math.round(cmp.diff * 10) / 10 });
+      if (faint) {
+        waiting.push({ bmp, marks, index: i });
+        // (Not before a few turns: a scene with some weight to it is
+        // slow to start.)
+        if ((twins >= 3 && i >= 5) || i + 1 >= (sheet ? FILM_WHEEL_FRAMES : FILM_SCENE_FRAMES)) break;
+        continue;
+      }
+    } else if (cut < vh) {
+      // (The shots that waited showed the way here.)
+      for (const w of waiting.splice(0)) {
+        if (cursor + vh <= cap) {
+          paint(w.bmp, 0, cursor);
+          placements.push({ index: w.index, top: cursor, cut: 0, waited: true });
+          cursor += vh;
+          dropped--;
+        }
+        w.bmp.close();
+      }
+      if (cursor + vh - cut > cap) {
+        warnings.push({ kind: 'truncated', reason: 'too-tall', y0: cap, y1: cap, note: `page not fully captured: it is too long for one image; only the first ${Math.round(cursor)}px are captured` });
+        bmp.close();
+        break;
+      }
+      twins = 0;
+      // Part of what the last shot drawn showed, still in place a screen
+      // of scrolling later: the page holds a section there.
+      // (Or the page says it does: something stuck to the window here.)
+      // (By looks only where the page can't say: behind a page that
+      // scrolls, a scene fixed to the window stays in place on its own.)
+      const seen = how === 'wheel' && !!cmp && cut === 0 && cmp.textured >= 8 && cmp.held / cmp.textured >= 0.4;
+      if (seen || (res.stuck && i > 0)) {
+        const from = seen || wasStuck ? cursor - vh : cursor;
+        if (run && run[1] >= from) run[1] = cursor + vh - cut;
+        else held.push(run = [from, cursor + vh - cut]);
+      }
+      wasStuck = !!res.stuck;
+      paint(bmp, cut, cursor);
+      placements.push({ index: i, y, actualY: res.actualY, top: cursor, cut, shots, still, moved, wheel, noise: Math.round(noise * 10) / 10, diff: cmp ? Math.round(cmp.diff * 10) / 10 : null });
+      cursor += vh - cut;
+      kept = marks;
+      if (!first) first = marks;
+    }
+    bmp.close();
+    if (last) break;
+    // (The wheel turned three times and nothing changed: the end. Each
+    // shot is held against the last one drawn, so a scene that a turn
+    // moves only a little, less than it stirs by itself, adds up to a
+    // change within a turn or two.)
+    if (how === 'wheel' && ((twins >= 3 && (exact || i >= 5)) || i + 1 >= (sheet ? FILM_WHEEL_FRAMES : FILM_SCENE_FRAMES))) break;
+    prevY = res.actualY;
+    y = res.actualY + vh;
+  }
+  for (const w of waiting) w.bmp.close();
+  for (const [a, b] of how === 'wheel' ? [] : held) {
+    const n = Math.round((b - a) / vh);
+    if (n < 2) continue;
+    warnings.push({ kind: 'pinned-stages', film: true, y0: Math.round(a), y1: Math.round(b), note: `a section the page holds on screen while it scrolls, changing as it goes (y ${Math.round(a)}-${Math.round(b)}), is shown as ${n} screens, one for each screen of scrolling` });
+  }
+  warnings.push({ kind: 'film', how, y0: 0, y1: Math.round(cursor), note: how === 'wheel'
+    ? `the page doesn't scroll: it moves by the wheel, so it was captured a screen at a time as it shows itself${dropped ? ` (${dropped} screen(s) that showed nothing new left out)` : ''}`
+    : `${info.why === 'asked' ? 'as asked' : info.why === 'pinned' ? 'the page eases its scrolling and pins section after section, so' : 'the page draws a scene fixed to the window as it scrolls, so'} it was captured a screen at a time as it shows itself${dropped ? ` (${dropped} screen(s) that showed nothing new left out)` : ''}` });
+  if (skippedPx > 8) warnings.push({ kind: 'film-skipped', y0: 0, y1: Math.round(cursor), note: `the page moved further than a screen on a turn of the wheel: about ${Math.round(skippedPx)}px of it were not shot` });
+  if (unsettled) warnings.push({ kind: 'film-moving', y0: 0, y1: Math.round(cursor), note: `${unsettled} screen(s) were still moving when they were shot` });
+  const image = { bands, width, height: Math.max(1, Math.round(cursor * scale)), holes: false };
+  return { image, tileCount: placements.filter((p) => !p.twin).length, warnings, placements };
+}
+
 // The stitched bands as one PNG Blob. A capture that fits one band is
 // encoded by the canvas, as before: Chrome's encoder is 3-4x faster than
 // the PNG writer (2.0 s against 7.6 s for 2776 x 39190 px), though its
@@ -917,7 +1203,7 @@ async function encodeCapture(image) {
   }
 }
 
-async function runCapture(tab) {
+async function runCapture(tab, opts = {}) {
   if (capturing) return { error: 'A capture is already running.' };
   if (!tab || !isCapturable(tab.url)) {
     setBadge('!', '#c0392b');
@@ -962,6 +1248,27 @@ async function runCapture(tab) {
     // (The page's other scroll triggers are held off meanwhile: see
     // quietTriggers.)
     const main = (func, args = []) => chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func, args }).catch(() => {});
+    // A page that plays by the scroll (a scene drawn on a canvas fixed to
+    // the window, or a page moved by the wheel alone) is filmed instead: see
+    // stitchFilm.
+    // The choice can be made for it: the result page offers to take a
+    // capture again the other way (`opts.film`: 'film' or 'off'), and the
+    // tests film pages that wouldn't be (`__film`).
+    const asked = opts.film || self.__film || null;
+    const probe = asked ? null : await sendToTab(tab.id, { cmd: 'filmProbe' }).catch(() => null);
+    const film = asked ? (asked === 'off' ? null : { how: asked === 'film' ? 'auto' : asked, why: 'asked' })
+      : probe && probe.film && probe.film.how ? probe.film : null;
+    step('filmProbe');
+    let info = null;
+    if (film) {
+      // (The page runs on its own clock while it is filmed.)
+      await clock('release');
+      await main(stopCarousels);
+      info = await sendToTab(tab.id, { cmd: 'filmStart', how: film.how });
+      if (!info || !info.ok) throw new Error(info && info.error || 'film start failed');
+      film.how = info.how;
+      step('filmStart');
+    } else {
     await main(quietTriggers, [true]);
     const pre = await sendToTab(tab.id, { cmd: 'prefilm' }).catch(() => null);
     await main(quietTriggers, [false]);
@@ -989,7 +1296,7 @@ async function runCapture(tab) {
     }).catch(() => {});
     step('carousels');
 
-    const info = await sendToTab(tab.id, { cmd: 'prepare' });
+    info = await sendToTab(tab.id, { cmd: 'prepare' });
     if (!info || !info.ok) throw new Error(info && info.error || 'prepare failed');
     step('prepare');
     perf.prepare = info.times || null;
@@ -1005,9 +1312,10 @@ async function runCapture(tab) {
     step('hold');
     await wait(HOLD_GRACE_MS);
     step('holdGrace');
+    }
 
     const t0 = Date.now();
-    const { image, tileCount, warnings, placements } = await stitchTiles(tab, info);
+    const { image, tileCount, warnings, placements } = film ? await stitchFilm(tab, { ...info, why: film.why }) : await stitchTiles(tab, info);
     const t1 = Date.now();
     step('tiles');
 
@@ -1049,6 +1357,8 @@ async function runCapture(tab) {
         height: image.height,
         size: outBlob.size,
         sourceUrl: tab.url,
+        sourceTabId: tab.id,
+        filmed: film ? film.how : null,
         warnings
       }
     });
@@ -1057,7 +1367,7 @@ async function runCapture(tab) {
     clearBadgeLater(2000);
     await chrome.tabs.create({ url: chrome.runtime.getURL('result.html') });
 
-    return { filename: `${baseName}.png`, size: outBlob.size, width: image.width, height: image.height, timings, tileCount, warnings, placements };
+    return { filename: `${baseName}.png`, size: outBlob.size, width: image.width, height: image.height, timings, tileCount, warnings, placements, film };
   } catch (err) {
     console.error('[CleanShot]', err);
     // Best-effort page restore even on failure.
@@ -1092,6 +1402,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'startCapture') {
     (async () => sendResponse(await runCapture(await resolveTab(msg.tabId))))();
     return true; // async response
+  }
+
+  // The result page asks for the capture it shows to be taken again the
+  // other way: as a film, a screen at a time, or as one page. The page it
+  // came from must still be there, where it was; its tab is brought back
+  // to the front (a tab is shot as it shows), and the result page that
+  // asked makes way for the new one.
+  if (msg.type === 'retake') {
+    (async () => {
+      try {
+        const { capture } = await chrome.storage.local.get('capture');
+        const tab = capture && capture.sourceTabId != null ? await chrome.tabs.get(capture.sourceTabId).catch(() => null) : null;
+        if (!tab || (tab.url && capture.sourceUrl && tab.url !== capture.sourceUrl)) { sendResponse({ error: 'gone' }); return; }
+        await chrome.tabs.update(tab.id, { active: true });
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        await sleep(400);
+        const r = await runCapture(tab, { film: msg.film === 'off' ? 'off' : 'film' });
+        if (r && r.error) { sendResponse({ error: r.error }); return; }
+        sendResponse({ ok: true });
+        if (sender.tab) chrome.tabs.remove(sender.tab.id).catch(() => {});
+      } catch (e) { sendResponse({ error: String(e && e.message || e) }); }
+    })();
+    return true;
   }
 
   // The page side asks for a shot of the screen while it prepares the
@@ -1176,6 +1509,30 @@ function unpinScrollAnimations() {
         return atStart > atEnd + 0.01 ? 0 : 1;
       } catch (e) { return 1; }
     });
+    // A trigger with no animation of its own and nothing to pin only
+    // calls the page back: "this has come into view". What the page does
+    // then is out of sight here, and it is often a reveal (webflow.com's
+    // headings sit at `opacity: 0; visibility: hidden` until their
+    // trigger's onEnter plays a timeline the page keeps to itself). With
+    // the trigger killed nothing would ever call, and the heading stayed
+    // hidden: a blank band where "Turn your website into a growth engine"
+    // belongs. So each such trigger is told once that its element has come
+    // into view, as it would be by the time a visitor had scrolled the
+    // page, before it is killed. What the same calls do to the page's own
+    // chrome (a header restyled for the section in view, a bar shown from
+    // some point down) is put back: the capture starts at the top.
+    const callers = triggers.filter((t) => !t.animation && !t.pin && t.vars && typeof t.vars.onEnter === 'function');
+    if (callers.length) {
+      const chrome_ = [document.documentElement, document.body, ...Array.from(document.querySelectorAll('body *')).filter((el) => /^(fixed|sticky)$/.test(getComputedStyle(el).position)).slice(0, 200)]
+        .filter(Boolean).map((el) => [el, el.getAttribute('class'), el.getAttribute('style')]);
+      callers.forEach((t) => { try { t.vars.onEnter(t); } catch (e) {} });
+      for (const [el, cls, style] of chrome_) {
+        for (const [name, was] of [['class', cls], ['style', style]]) {
+          if (el.getAttribute(name) === was) continue;
+          if (was === null) el.removeAttribute(name); else el.setAttribute(name, was);
+        }
+      }
+    }
     triggers.forEach((t) => t.kill(true, true));
     animations.forEach((a, i) => { try { a.progress(ends[i]); } catch (e) {} });
   }

@@ -19,23 +19,30 @@ https://linear.app
 https://www.framer.com
 # GSAP ScrollTrigger pins and scrubbed timelines, smooth scrolling
 https://gsap.com
-# Lenis smooth scrolling with a WebGL scene behind the page
+# Lenis smooth scrolling, a WebGL hand fixed behind the page that turns with the scroll, the page's
+# colours changing with it, sections pinned over it: filmed (by scrolling). One seam flag is expected,
+# where the last screen meets the one above with the hand in another pose.
 https://lenis.darkroom.engineering
-# one fixed WebGL canvas that plays the whole page by the scroll
+# one canvas in a closed shadow root, flown through by the wheel; the document doesn't scroll: filmed
+# (by the wheel). Needs a GPU, which the harness's browser doesn't have (it reports the page blocked):
+# to see it, capture it in a real Chrome.
 https://www.igloo.inc
-# WebGL scenes and transitions, heavy scripted scrolling
+# the document doesn't scroll: a script eases the content along by the wheel, with WebGL scenes between
+# stretches of ordinary page: filmed (by the wheel). The white stretch above its footer is the page's own.
 https://lusion.co
 # tabs that turn on timers, product videos, sticky navigation
 https://www.notion.com
-# canvases and glows, sticky feature sections
+# canvases and glows, sticky feature sections. Its blank-band flags are the design (a dark page with a
+# faint keyboard): checked against the page, screen by screen.
 https://www.raycast.com
 # a 3D object on a canvas in the hero, dark page
 https://resend.com
 # a desktop inside the page: windows and panes that scroll on their own
 https://posthog.com
-# sticky feature panels that swap beside a list, embedded product UI
+# sticky feature panels that swap beside a list, embedded product UI; a pinned quote that the section
+# before it slides off like a curtain
 https://attio.com
-# Webflow interactions run from one frame loop
+# Webflow interactions run from one frame loop; headings revealed by ScrollTriggers that only call back
 https://webflow.com
 # Rive animations on canvases
 https://rive.app
@@ -45,7 +52,7 @@ https://scroll-driven-animations.style/demos/stacking-cards/css/
 https://pudding.cool/2023/10/genre/
 # sent as a tough one
 https://spaceandcompany.com/
-# was in the regression set for its parallax galleries until its 2026-12 redesign: now five pinned
-# sections on a sideways conveyor, eased scrolling, positions measured once at load. The top comes out
-# right (hero, the selected-work stages); the sections below it still don't.
+# was in the regression set for its parallax galleries until its 2026-12 redesign: now six pinned
+# sections on a sideways conveyor, eased scrolling, positions measured once at load: filmed (by scrolling).
+# Its blank-band flags are the white around a small picture that grows as the section plays.
 https://www.agcsf.com

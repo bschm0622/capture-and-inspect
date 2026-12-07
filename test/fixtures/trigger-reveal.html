@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a block a scroll trigger reveals by calling the page back</title>
+<!-- Bands 0-4 (1000px), a block 400px tall, and bands 5-14. The block is
+     hidden (`opacity: 0; visibility: hidden`) until a ScrollTrigger tells
+     the page it has come into view: the trigger has no animation of its
+     own and pins nothing, it only calls `onEnter`, and the page shows the
+     block from there (webflow.com's headings, revealed by a timeline the
+     page keeps to itself). A second trigger's `onEnter`, further down,
+     restyles the fixed header for the part of the page in view (cyan to
+     magenta). The page's `ScrollTrigger` is a small stand-in with the
+     parts of the real one's interface the capture uses. The capture
+     switches ScrollTrigger off before it scrolls the page, so neither
+     call would ever come: the block must show all the same, and the
+     header must be as it is at the top. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  header{position:fixed;top:0;left:0;right:0;height:56px;background:rgb(0,200,200);z-index:9;font:15px/56px sans-serif}
+  header.deep{background:rgb(255,0,255)}
+  header a{margin:0 16px;color:#033}
+  #late{height:400px;background:rgb(250,250,246)}
+  #block{height:400px;overflow:hidden;background:rgb(90,200,120);opacity:0;visibility:hidden}
+</style>
+<script src="bands.js"></script>
+<header><a href="#a">Work</a><a href="#b">About</a><a href="#c">Contact</a></header>
+<div id="above"></div>
+<section id="late"><div id="block"></div></section>
+<div id="below"></div>
+<script>
+  addBands(document.getElementById('above'), 0, 5);
+  addBands(document.getElementById('below'), 5, 10);
+  const block = document.getElementById('block');
+  addLines(block, 16, '#123');
+  window.ScrollTrigger = (() => {
+    const all = [];
+    const create = (vars) => {
+      let entered = false;
+      const self = {
+        vars, trigger: vars.trigger, pin: undefined, animation: undefined,
+        update() {
+          if (entered || vars.trigger.getBoundingClientRect().top > innerHeight * 0.8) return;
+          entered = true;
+          vars.onEnter(self);
+        },
+        kill() { removeEventListener('scroll', self.update); all.splice(all.indexOf(self), 1); }
+      };
+      addEventListener('scroll', self.update, { passive: true });
+      all.push(self);
+      self.update();
+      return self;
+    };
+    return { create, getAll: () => all.slice() };
+  })();
+  ScrollTrigger.create({ trigger: block, onEnter: () => { block.style.opacity = '1'; block.style.visibility = 'visible'; } });
+  ScrollTrigger.create({ trigger: document.getElementById('below'), onEnter: () => document.querySelector('header').classList.add('deep') });
+</script>

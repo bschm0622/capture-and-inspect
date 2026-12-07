@@ -468,6 +468,56 @@ export const FIXTURES = [
     }
   },
   {
+    name: 'film-scene', file: 'film-scene.html', settleMs: 500,
+    checks: {
+      // The page as it is where it scrolls: bands 1-9 above the pinned
+      // section (band 0 lies under the header on the first screen) and
+      // bands 10-19 below it, the capture as tall as the page.
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { first: 1, top: 200, until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 4604 });
+        const tall = Math.abs(img.H - 6604) <= 4;
+        return result(above.pass && below.pass && tall, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}; capture ${img.H}px tall, the page 6604px`,
+          [...above.flags, ...below.flags, ...(tall ? [] : [{ y0: Math.min(img.H, 6604), y1: Math.max(img.H, 6604), note: 'not the height of the page' }])]);
+      },
+      // The scene's bar (magenta) on every screen of the capture, eight of
+      // them, and the header (cyan) on the first only.
+      'scene-on-every-screen': ({ img }) => {
+        const bars = rowsWith(img, [255, 0, 255], { min: 8 });
+        const heads = rowsWith(img, [0, 200, 200], { min: 100 });
+        const ok = bars.length >= 7 && heads.length === 1 && heads[0].y0 < 10;
+        return result(ok, bars.length, `the scene's bar shows in ${bars.length} place(s), the header in ${heads.length}`,
+          ok ? [] : [{ y0: 0, y1: img.H, note: bars.length < 7 ? 'the scene fixed to the window is missing from screens of the capture' : 'the header repeats down the capture' }]);
+      },
+      // The pinned section's stages, a screen each: green, then blue, in
+      // the screens shot while it was held (y 2604-3472 and 3472-4340).
+      'section-stages': ({ img }) => {
+        const want = [[2700, [40, 160, 70]], [3600, [40, 90, 200]]];
+        const flags = [];
+        for (const [y, c] of want) {
+          const got = meanRgb(img, y, y + 40);
+          if (Math.max(...got.map((v, k) => Math.abs(v - c[k]))) > 24) flags.push({ y0: y, y1: y + 40, note: `the section shows rgb(${got.map(Math.round).join(',')}) here, not its stage's rgb(${c.join(',')})` });
+        }
+        return result(flags.length === 0, flags.length, `${want.length - flags.length} of ${want.length} stages of the pinned section where they belong`, flags);
+      }
+    }
+  },
+  {
+    name: 'film-wheel', file: 'film-wheel.html', settleMs: 500,
+    checks: {
+      // All twenty bands, in order, once each: band 0 lies under the
+      // header on the first screen, so they are looked at from band 1.
+      'bands-in-place': ({ img }) => bandsInPlace(img, { first: 1, top: 200 }),
+      'whole-track': ({ img }) => result(Math.abs(img.H - 4000) <= 6, img.H, `capture ${img.H}px tall; the track is 4000px`,
+        Math.abs(img.H - 4000) <= 6 ? [] : [{ y0: Math.min(img.H, 4000), y1: Math.max(img.H, 4000), note: 'not the length of what the wheel moves' }]),
+      'header-once': ({ img }) => {
+        const heads = rowsWith(img, [0, 200, 200], { min: 100 });
+        const ok = heads.length === 1 && heads[0].y0 < 10;
+        return result(ok, heads.length, `the header shows in ${heads.length} place(s)`, ok ? [] : heads.map((r) => ({ ...r, note: 'the header, again' })));
+      }
+    }
+  },
+  {
     name: 'sticky-deck', file: 'sticky-deck.html', settleMs: 500,
     checks: {
       'bands-in-place': ({ img }) => {
@@ -572,6 +622,46 @@ export const FIXTURES = [
           if (!near(c, want[k], 30)) flags.push({ y0: 2000 + 868 * k, y1: 2868 + 868 * k, note: `screen ${k + 1} of the section shows ${rgbText(c)} where slide ${k + 1} is ${rgbText(want[k])}` });
         }
         return result(flags.length === 0, flags.length, `${3 - flags.length} of 3 slides shown, one screen each`, flags);
+      }
+    }
+  },
+  {
+    name: 'pinned-under', file: 'pinned-under.html', settleMs: 500,
+    checks: {
+      // The dark block (2000-2868), the frame once below it, and the bands
+      // straight after.
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 3736 });
+        return result(above.pass && below.pass, above.value + below.value, `above the block: ${above.detail}; below the section: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      'frame-once-below-the-block': ({ img }) => {
+        const runs = rowsWith(img, [255, 0, 255], { min: 10 });
+        const dark = meanRgb(img, 2380, 2460);
+        const ok = runs.length === 1 && runs[0].y0 >= 3150 && runs[0].y1 <= 3440 && Math.max(...dark) < 60;
+        return result(ok, runs.length, `the frame's mark shows in ${runs.length} place(s): ${runs.map((r) => `y ${r.y0}-${r.y1}`).join(', ') || 'none'}; the block's place shows rgb(${dark.map(Math.round).join(',')})`,
+          ok ? [] : [{ y0: 2000, y1: 3736, note: runs.length ? 'the pinned frame is not once, below the block that lay over it' : 'the pinned frame is missing' }]);
+      }
+    }
+  },
+  {
+    name: 'trigger-reveal', file: 'trigger-reveal.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { first: 1, top: 200, until: 1000 });
+        const below = bandsInPlace(img, { first: 5, top: 1400 });
+        return result(above.pass && below.pass, above.value + below.value, `above the block: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // The block the trigger's call reveals shows its green, and the
+      // header is the one of the top of the page (cyan), never the one
+      // the second call would leave (magenta).
+      'revealed-and-header-as-at-top': ({ img }) => {
+        const got = meanRgb(img, 1150, 1250);
+        const shown = Math.max(...got.map((v, k) => Math.abs(v - [90, 200, 120][k]))) <= 24;
+        const deep = rowsWith(img, [255, 0, 255], { min: 100 });
+        const ok = shown && deep.length === 0;
+        return result(ok, deep.length, `the block's place shows rgb(${got.map(Math.round).join(',')}) (its own is rgb(90,200,120)); the header restyled for further down shows in ${deep.length} place(s)`,
+          ok ? [] : [...(shown ? [] : [{ y0: 1000, y1: 1400, note: 'the block its trigger reveals is still hidden' }]), ...deep.map((r) => ({ ...r, note: 'the header as restyled for a part of the page further down' }))]);
       }
     }
   },

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a pinned section that the section before it slides off, like a curtain</title>
+<!-- Bands 0-9 (2000px), then a dark block one screen tall that lies over
+     the top of what follows it (a negative margin as tall as itself, and a
+     higher place in the stack), then a container three screens tall
+     holding one full-screen frame, `position: sticky; top: 0`, which never
+     changes, then bands 10-19. A visitor sees the dark block scroll up and
+     off the frame, which was under it all along, as attio.com's "Build
+     anything" block does off its quote; the frame stays a screen longer
+     and scrolls away. The capture must show the dark block, the frame once
+     below it, and the bands: not the block photographed in the frame's
+     place, nor the frame laid out under the block where nothing shows. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  #cover{position:relative;z-index:2;height:868px;margin-bottom:-868px;background:rgb(20,20,28)}
+  #wrap{height:2604px;background:rgb(240,236,225)}
+  #frame{position:sticky;top:0;height:868px;overflow:hidden;background:rgb(240,236,225)}
+  #mark{position:absolute;right:68px;top:300px;width:120px;height:260px;background:rgb(255,0,255)}
+</style>
+<script src="bands.js"></script>
+<div id="above"></div>
+<div id="cover"></div>
+<div id="wrap"><div id="frame"><div id="mark"></div></div></div>
+<div id="below"></div>
+<script>
+  addBands(document.getElementById('above'), 0, 10);
+  addBands(document.getElementById('below'), 10, 10);
+  addLines(document.getElementById('cover'), 30);
+  addLines(document.getElementById('frame'), 36, '#222');
+</script>

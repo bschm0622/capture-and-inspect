@@ -389,23 +389,52 @@ const NOTICE = {
   'pinned-stages': () => 'A section that changes as you scroll is shown as a series of screens, one for each stage.',
   'pinned-slide': () => 'A section that slides sideways as you scroll is shown once, the way it looks when you first reach it.',
   'pinned-once': () => 'A section that stays on screen while you scroll, without changing, is shown once.',
-  'video-no-frame': () => "A video on the page hadn't loaded when it was captured, so its place is empty."
+  'video-no-frame': () => "A video on the page hadn't loaded when it was captured, so its place is empty.",
+  film: (w) => w.how === 'wheel'
+    ? "This page doesn't scroll like a normal page, so it was captured one screen at a time, the way you see it as you scroll."
+    : 'This page plays as you scroll, so it was captured one screen at a time, the way you see it as you scroll.',
+  'film-skipped': () => 'The page jumped ahead at some point, so a little of it is missing.',
+  // (Said by the line above.)
+  'film-moving': null
 };
 
 function showNotice(warnings) {
   const lines = [];
   const seen = new Set();
+  const filmed = warnings.some((w) => w.kind === 'film');
   for (const w of warnings) {
     const f = NOTICE[w.kind];
+    // (A filmed page's held sections are part of what the film line says.)
+    if (f === null || (filmed && w.kind === 'pinned-stages')) continue;
     const key = w.kind === 'truncated' ? `${w.kind}:${w.reason || ''}` : w.kind;
     if (seen.has(key)) continue;
     seen.add(key);
     lines.push(f ? f(w) : 'Part of the screenshot may not look exactly like the page.');
   }
-  if (!lines.length) return;
   const el = $('#notice');
   el.replaceChildren(...lines.map((t) => Object.assign(document.createElement('div'), { textContent: t })));
+  el.hidden = !lines.length;
+  showRetake(filmed);
+}
+
+// The other way to take the same page: a screen at a time, as it shows
+// itself while you scroll, or as one continuous page. Offered while the
+// page it came from is still open.
+function showRetake(filmed) {
+  const el = $('#retake');
+  if (!el || capture.sourceTabId == null) return;
+  const btn = el.querySelector('button');
+  el.firstChild.textContent = filmed ? 'Rather have it as one continuous page? ' : 'Something missing, empty or doubled? ';
+  btn.textContent = filmed ? 'Retake it that way' : 'Retake it one screen at a time';
   el.hidden = false;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    toast('Taking it again…', 60000);
+    const r = await chrome.runtime.sendMessage({ type: 'retake', film: filmed ? 'off' : 'film' }).catch((e) => ({ error: String(e) }));
+    if (r && r.ok) return;
+    btn.disabled = false;
+    toast(r && r.error === 'gone' ? 'The page is no longer open where it was. Capture it again from the page.' : "Couldn't take it again. Capture it again from the page.", 5000, true);
+  };
 }
 
 // Copy, crop and download wait while the pieces are being made.

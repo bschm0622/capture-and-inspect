@@ -119,6 +119,7 @@ export async function recordCapture(site, cap, outDir, detectors, { keepPng = 'a
   // where it placed each shot.
   rec.warnings = cap.warnings ?? null;
   rec.placements = cap.placements ?? null;
+  rec.film = cap.film ?? null;
   rec.pageFacts = { before: cap.factsBefore, after: cap.factsAfter };
   rec.siteFacts = cap.siteFacts || null;
   // Raw tile draws (with the seam evidence rows) and the page's own account

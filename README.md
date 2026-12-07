@@ -50,6 +50,16 @@ words: the page changed while it was being shot, a video or animation shows
 a single moment, a section that changes as you scroll is shown as a series
 of screens, a video hadn't loaded, or the page was too long for one image.
 
+Under the notice the editor offers to take the same page again the other
+way. The usual capture treats the page as one tall sheet and puts
+everything on it in its place. Some pages aren't a sheet: they play as you
+scroll. If something came out missing, empty or doubled, **Retake it one
+screen at a time** shoots the page the way you see it while scrolling, a
+screen for each screen of scrolling, with the page left to run. Pages the
+extension can tell are of that kind are captured that way from the start,
+and the editor then offers the usual way instead. The page you captured
+has to be still open in its tab.
+
 ### In the editor
 
 - **Filename** — prefilled as `<hostname>_<date>` (e.g. `runway.com_2026-07-04`),
@@ -115,6 +125,29 @@ of screens, a video hadn't loaded, or the page was too long for one image.
 5. Stitches every tile into one image at your display's native resolution
    and opens it in the editor for crop / format / copy / download.
 
+A page that plays by the scroll is filmed instead of prepared. Three
+kinds are recognised: a page that draws a scene on a canvas fixed to the
+window and pins sections over it (the scene behind every section,
+changing with the scroll while the sections play); a page that eases its
+scrolling with a script and pins three sections or more, one after
+another; and a page that doesn't scroll at all, where a script moves the
+content, or flies a camera through a scene, by the wheel. (A scene behind a page that is otherwise a plain sheet is a
+backdrop, and the usual capture carries it along.) Neither can be laid out as a sheet,
+so the page is left running and moved one screen at a time, by scrolling
+it or by sending it the wheel events a visitor's wheel would (to the
+innermost element under the middle of the window, through shadow roots).
+Each screen is shot once two shots of it in a row agree, the header and
+anything floating are hidden after the first, what sticks beside the
+content (a heading beside a list, a deck of cards) is put back in its
+place in the flow, and the shots are laid one under another. Where the page moves its content past the window they join
+into the page; where it holds a section and plays it, they are its stages.
+A screen that shows nothing new is left out. For a page moved by the
+wheel, how far each turn moved the content is read off the page's own
+elements, so a short last step doesn't repeat what the screen before it
+showed; the film ends when turning the wheel changes nothing more, when
+it comes back round to where it began, or when the wheel takes the site
+to another page.
+
 ## Known limitations
 
 - Captures the whole `document`. A page that scrolls one inner container
@@ -131,10 +164,21 @@ of screens, a video hadn't loaded, or the page was too long for one image.
   (copy a selection, or download).
 - A section that plays as you scroll is shown at a few stages, about one
   a screen of scrolling, not as every frame in between.
-- A page that carries several pinned sections across the screen on one
-  script (a sideways conveyor of sections, each eased towards the scroll
-  from positions measured when the page loaded) can still come out with
-  some of those sections empty or cut.
+- A page that plays by the scroll in a way the extension doesn't
+  recognise is captured the usual way, and can come out with sections
+  empty, cut or doubled. Retake it one screen at a time from the editor:
+  every section is then shown as the page shows it.
+- A page captured one screen at a time shows what stays on screen (a
+  scene behind the page, a section pinned to the window) on every screen
+  it stays for, and a section that plays over many screens of scrolling
+  takes that many screens. Something the page moves or reveals by the
+  scroll can be cut where two screens meet. A scene that never rests is shot as it is at each
+  stop, so it can show a step where two screens meet.
+- A scene moved by the wheel (a canvas flown through, with no content of
+  the page's own to measure by) has no length to measure: it is followed
+  until three turns of the wheel in a row change it no more than it
+  changes left alone, for up to 16 turns, a screen each. A long one is cut
+  short, and a subtle one can stop early.
 - A part of the page that never stops moving (a word that rolls on a timer,
   a marker that fills in only while its section is mid-screen, a video) is
   shown as it was at the moment its tile was shot. Once in a while that
