@@ -91,7 +91,9 @@ has to be still open in its tab.
    still of one frame (a video's own poster picture where it has one
    that is a picture and not a blank placeholder or a thumbnail far
    smaller than the video is shown), frames from other sites (maps, players) are shot
-   again until they stop changing, and an image whose request failed is
+   again until they stop changing (a Vimeo or YouTube player paused on a
+   frame that shows nothing, black before a fade in, is moved to another
+   time and shot again), and an image whose request failed is
    asked for once more. A reveal the pre-scroll missed (a fade in, or a
    small mark that grows to its full size) is held at how it looks once
    revealed from the tile that first shows it on. Fades a page plays from

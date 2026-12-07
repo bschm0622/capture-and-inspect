@@ -881,6 +881,23 @@ export const FIXTURES = [
     }
   },
   {
+    name: 'loop-swap', file: 'loop-swap.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => bandsInPlace(img, { until: 1400 }),
+      // The two boxes the page's frame loop swaps (y 1484-1584, x 100-500
+      // and 600-1000): one at full strength, the other faint. Not both
+      // strong, and not both faint.
+      'one-strong': ({ img }) => {
+        const level = (x) => Math.max(...meanBox(img, x + 40, 320, 1500, 1570));
+        const la = level(100), lb = level(600);
+        const strong = [la, lb].filter((v) => v < 70).length, faint = [la, lb].filter((v) => v > 150).length;
+        const ok = strong === 1 && faint === 1;
+        return result(ok, strong, `the boxes read ${Math.round(la)} and ${Math.round(lb)} (strong is under 70, faint over 150)`,
+          ok ? [] : [{ y0: 1484, y1: 1584, note: strong === 2 ? 'both halves of the swap are at full strength' : 'the swap was caught part-way' }]);
+      }
+    }
+  },
+  {
     name: 'still-loops', file: 'still-loops.html', settleMs: 500,
     checks: {
       'bands-in-place': ({ img }) => bandsInPlace(img, { until: 1200 }),

@@ -3607,7 +3607,12 @@
       if (!frameSeen.has(el)) { frameSeen.set(el, null); frameWatch.observe(el); }
       const since = frameSeen.get(el);
       const r = out[out.length - 1];
-      if (r && r.id === liveIds.get(el)) r.shownMs = since == null ? 0 : Math.round(performance.now() - since);
+      if (r && r.id === liveIds.get(el)) {
+        r.shownMs = since == null ? 0 : Math.round(performance.now() - since);
+        // (A player that takes commands can be moved off a frame that
+        // shows nothing: see 'playerSeek'.)
+        r.player = PLAYERS.some(([re]) => re.test(el.src || ''));
+      }
     });
     for (const v of frozenVideos.keys()) if (v.isConnected && !v.paused) add(v, 'video');
     // A small part that changes (a slider's dots, a line of text a demo
@@ -4465,6 +4470,31 @@
             maxScroll: Math.max(0, scroller.scrollHeight - window.innerHeight),
             times: lapTimes()
           });
+        } else if (msg.cmd === 'playerSeek') {
+          // A player from another site, paused where it happened to be,
+          // can be on a frame that shows nothing: black before a fade in,
+          // the dark between two shots of a montage (www.hitt.com's Vimeo
+          // hero, one capture in a few: a black first screen). The worker
+          // sees that in its shot and asks for another time; the player
+          // is put there and paused again.
+          let moved = false;
+          for (const f of document.querySelectorAll('iframe')) {
+            if (liveIds.get(f) !== msg.id) continue;
+            const src = f.src || '';
+            try {
+              if (PLAYERS[0][0].test(src)) {
+                f.contentWindow.postMessage({ method: 'setCurrentTime', value: msg.time }, '*');
+                f.contentWindow.postMessage({ method: 'pause' }, '*');
+                moved = true;
+              } else if (PLAYERS[1][0].test(src)) {
+                f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [msg.time, true] }), '*');
+                f.contentWindow.postMessage(PLAYERS[1][1], '*');
+                moved = true;
+              }
+            } catch (_) {}
+          }
+          if (moved) await sleep(900);
+          sendResponse({ ok: true, moved });
         } else if (msg.cmd === 'sleep') {
           // A wait timed for the worker, whose own timers run late.
           await sleep(msg.ms);

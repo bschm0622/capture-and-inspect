@@ -299,6 +299,11 @@ function domFacts([maxLines]) {
     if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|TEXTAREA|TITLE)$/.test(el.tagName)) continue;
     const v = vis(el);
     if (!v) continue;
+    // (Not what a closed <details> holds: the browser keeps it laid out
+    // but unseen, in a part of the element no style of the page's shows.
+    // instant.ai's collapsed answers counted as four lines of text
+    // missing from the capture.)
+    if (el.checkVisibility && !el.checkVisibility()) continue;
     const cs = v.cs;
     const L = luma(cs.webkitTextFillColor && cs.webkitTextFillColor !== cs.color ? cs.webkitTextFillColor : cs.color);
     if (L === -1 || L == null) continue; // transparent text (gradient-clipped etc.)

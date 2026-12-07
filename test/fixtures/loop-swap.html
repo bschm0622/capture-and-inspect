@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a swap played by a frame loop started at load</title>
+<!-- A page whose one frame loop, running from load, plays everything (as
+     Webflow's interactions do). Two black boxes side by side on a white
+     section (y 1484-1584): the left one at full strength, the right one
+     faint, like the current tab of a set and the next. Once the scroll
+     has rested 300ms with them in view, the loop swaps them over 600ms:
+     the left one fades down as the right one comes up, the way
+     www.group17a.com's audience tabs turn. Further down, a block the same
+     loop fades in as soon as it comes on screen, during the pre-scroll:
+     that is how the capture knows the loop fades things in, and lets it
+     answer the tiles' scrolls. Let through as a fade in while its other
+     half, the fade down, was put back, the swap came out with both boxes
+     at full strength: two tabs current at once. The capture must show
+     one box strong and the other faint, whichever way round. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  .white{height:400px;background:#fff;position:relative}
+  .box{position:absolute;top:84px;width:400px;height:100px;background:#000}
+  #a{left:100px}
+  #b{left:600px}
+  #soon{left:100px;width:900px}
+</style>
+<script src="bands.js"></script>
+<main id="m"></main>
+<script>
+  const m = document.getElementById('m');
+  addBands(m, 0, 7);
+  m.insertAdjacentHTML('beforeend', '<section class="white"><div class="box" id="a" style="opacity: 1;"></div><div class="box" id="b" style="opacity: 0.25;"></div></section>');
+  addBands(m, 7, 16);
+  m.insertAdjacentHTML('beforeend', '<section class="white"><div class="box" id="soon" style="opacity: 0;"></div></section>');
+  addBands(m, 23, 6);
+  const a = document.getElementById('a'), b = document.getElementById('b'), soon = document.getElementById('soon');
+  let swapAt = null, soonAt = null, rest = null;
+  new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting && soonAt == null) soonAt = performance.now(); })).observe(soon);
+  addEventListener('scroll', () => {
+    clearTimeout(rest);
+    rest = setTimeout(() => {
+      const r = a.getBoundingClientRect();
+      if (swapAt == null && r.top < innerHeight * 0.85 && r.bottom > 0) swapAt = performance.now();
+    }, 300);
+  }, { passive: true });
+  const loop = (t) => {
+    if (swapAt != null) {
+      const p = Math.max(0, Math.min(1, (t - swapAt - 100) / 600));
+      a.style.opacity = String(1 - 0.75 * p);
+      b.style.opacity = String(0.25 + 0.75 * p);
+    }
+    if (soonAt != null) soon.style.opacity = String(Math.max(0, Math.min(1, (t - soonAt - 50) / 400)));
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+</script>

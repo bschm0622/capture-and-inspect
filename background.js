@@ -364,6 +364,8 @@ function disagreement(sig, w, seam, top, tile, tileH, hidden) {
 
 // Frames from other sites: shots taken again, at most this many, until two
 // in a row show the frame's box the same (within the luma grid's noise).
+// (Where a video player on a frame that shows nothing is moved to, in turn.)
+const PLAYER_TIMES = [3, 6, 1.5];
 const FRAME_SETTLE_SHOTS = 6;
 const FRAME_MIN_MS = 2000;
 function boxSame(a, b, w, h, r) {
@@ -622,6 +624,32 @@ async function stitchTiles(tab, info) {
         tileGrid = g2;
       }
       fresh.forEach((r) => settledFrames.add(r.id));
+      // A video player among them, holding still on a frame that shows
+      // nothing (near black, near white, or one flat colour): moved on to
+      // another time and shot again, a few times at most. (As for a video
+      // of the page's own: content.js freezeVideos. `__playerDark` is set
+      // by a test, to take this path once on a frame that does show.)
+      const nothing = (r) => {
+        const x0 = Math.max(0, Math.floor(r.left / GRID_PX)), x1 = Math.min(gw, Math.ceil(r.right / GRID_PX));
+        const y0 = Math.max(0, Math.floor(r.top)), y1 = Math.min(tileH, Math.ceil(r.bottom));
+        let n = 0, m = 0, m2 = 0;
+        for (let yy = y0; yy < y1; yy += 2) for (let xx = x0; xx < x1; xx++) { const v = tileGrid[yy * gw + xx]; n++; m += v; m2 += v * v; }
+        if (!n) return false;
+        m /= n;
+        return Math.sqrt(Math.max(0, m2 / n - m * m)) < 12 || m < 16 || m > 240;
+      };
+      for (const r of fresh.filter((f) => f.player)) {
+        for (const time of PLAYER_TIMES) {
+          if (!(nothing(r) || self.__playerDark)) break;
+          self.__playerDark = false;
+          const moved = await sendToTab(tab.id, { cmd: 'playerSeek', id: r.id, time }).catch(() => null);
+          if (!moved || !moved.moved) break;
+          const b2 = await dataUrlToBitmap(await throttledCapture(tab.windowId));
+          bmp.close();
+          bmp = b2;
+          tileGrid = lumaGrid(bmp, gw, tileH);
+        }
+      }
       if (!same) {
         for (const r of fresh) warnings.push({ kind: 'frame-unsettled', y0: Math.round(top + r.top), y1: Math.round(top + r.bottom), note: `a frame from another site (y ${Math.round(top + r.top)}-${Math.round(top + r.bottom)}) was still changing after ${FRAME_SETTLE_SHOTS + 1} shots; it is shown as the last one saw it` });
       }
@@ -2166,6 +2194,25 @@ function pageClock(cmd, graceMs, afterMs) {
       const y = window.scrollY;
       const fades = new Map();
       let done = false;
+      // A fade in that comes with a fade out is a swap: the tab that was
+      // current dims as the next one comes up, one slide gives way to
+      // another. Its two halves belong together. Let the half that rises
+      // through and put the other back, and both are at full strength at
+      // once (www.group17a.com's audience tabs, turned on a timer: two
+      // tabs current, one capture in three). So while something is rising
+      // in this batch, what the same batch only dims or moves, on a part
+      // of the page not shot yet, goes through with it. (What was shot
+      // stays as it was shot.)
+      const styled = (m) => m.type === 'attributes' && m.attributeName === 'style' && m.target instanceof HTMLElement;
+      const rising = records.some((m) => styled(m) && fadeIn(m.oldValue, m.target.getAttribute('style'), null));
+      const dressOnly = (a, b) => {
+        const x = decls(a), z = decls(b);
+        for (const k of new Set([...x.keys(), ...z.keys()])) {
+          if (x.get(k) !== z.get(k) && k !== 'opacity' && !PLACE.test(k) && !ENTRANCE.test(k)) return false;
+        }
+        return true;
+      };
+      const unshot = (t) => { const r = t.getBoundingClientRect(); return !(r.height > 0 && r.top + y < bottom); };
       for (let i = records.length - 1; i >= 0; i--) {
         const m = records[i], t = m.target;
         if (t === document.documentElement || t === document.body || (document.head && document.head.contains(t))) continue;
@@ -2186,6 +2233,7 @@ function pageClock(cmd, graceMs, afterMs) {
               }
               continue;
             }
+            if (rising && dressOnly(m.oldValue, cur) && unshot(t)) continue;
           }
           if (fighting(t)) continue;
           putBack(t, name, m.oldValue);

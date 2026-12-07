@@ -183,7 +183,9 @@ export const SITES = [
     host: 'instant.ai',
     url: 'https://instant.ai',
     checks: {
-      // The document doesn't scroll; an inner div does.
+      // The document doesn't scroll; an inner div does. (Until the site's
+      // 2026-12 redesign: its document scrolls now, and this says so and
+      // passes. posthog.com, in test/interactive.txt, still scrolls a box.)
       'inner-scroller-captured'({ img, cap }) {
         const inner = cap.factsBefore.innerScrollerHeight;
         if (!inner) return result(true, null, 'no inner scroller on the page now (document scrolls)');
