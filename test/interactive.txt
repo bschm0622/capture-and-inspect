@@ -1,0 +1,51 @@
+# Sites picked for what they do while they scroll, one hard behaviour each
+# (or several). A sweep list: node test/run.mjs --urls test/interactive.txt
+# --jobs 2 --keep-png all. Generic detectors only; a site that shows a
+# failure worth holding on to gets an entry and a check in sites.mjs.
+
+# a deck of sticky cards; a consent box beside the body in a closed shadow root
+https://www.clay.com
+# canvases that load their frames as they near the screen; Framer Motion reveals; very faint art
+https://www.firecrawl.dev
+# a hero film scrubbed by the scroll, played once, then its scroll distance removed
+https://mercury.com/
+# image sequences drawn on canvases by the scroll, in pinned sections, on a long page
+https://www.apple.com/airpods-pro/
+# a WebGL gradient canvas behind the hero, marquees, a sticky header that changes
+https://stripe.com
+# dark page, scroll reveals, sticky panels beside feature lists
+https://linear.app
+# built with Framer: transforms tied to the scroll, sticky sections
+https://www.framer.com
+# GSAP ScrollTrigger pins and scrubbed timelines, smooth scrolling
+https://gsap.com
+# Lenis smooth scrolling with a WebGL scene behind the page
+https://lenis.darkroom.engineering
+# one fixed WebGL canvas that plays the whole page by the scroll
+https://www.igloo.inc
+# WebGL scenes and transitions, heavy scripted scrolling
+https://lusion.co
+# tabs that turn on timers, product videos, sticky navigation
+https://www.notion.com
+# canvases and glows, sticky feature sections
+https://www.raycast.com
+# a 3D object on a canvas in the hero, dark page
+https://resend.com
+# a desktop inside the page: windows and panes that scroll on their own
+https://posthog.com
+# sticky feature panels that swap beside a list, embedded product UI
+https://attio.com
+# Webflow interactions run from one frame loop
+https://webflow.com
+# Rive animations on canvases
+https://rive.app
+# animations the browser runs by the scroll position (CSS scroll timelines)
+https://scroll-driven-animations.style/demos/stacking-cards/css/
+# editorial scrollytelling: sticky figures beside long text
+https://pudding.cool/2023/10/genre/
+# sent as a tough one
+https://spaceandcompany.com/
+# was in the regression set for its parallax galleries until its 2026-12 redesign: now five pinned
+# sections on a sideways conveyor, eased scrolling, positions measured once at load. The top comes out
+# right (hero, the selected-work stages); the sections below it still don't.
+https://www.agcsf.com

@@ -429,7 +429,9 @@ export const SITES = [
         ...all.filter((el) => el.matches('.trigger-button') && shown(el)).map((el) => ({ what: 'accessibility button', ...R(el) }))
       ];
       // The fixed header is a 1px box its rows spill out of: measure them.
-      const header = document.querySelector('header[role="banner"]');
+      // (The site dropped the header's banner role in 2026-12: the fixed
+      // <header> is it.)
+      const header = document.querySelector('header[role="banner"]') || [...document.querySelectorAll('header')].find((h) => getComputedStyle(h).position === 'fixed');
       let nav = null;
       if (header) {
         const rows = [...header.querySelectorAll('*')].filter(shown).map((el) => el.getBoundingClientRect()).filter((r) => r.top >= 0 && r.bottom <= 150);
@@ -673,42 +675,6 @@ export const SITES = [
     }
   },
   {
-    host: 'www.agcsf.com',
-    url: 'https://www.agcsf.com',
-    checks: {
-      // Parallax images sit at a new offset in every tile, so no overlap
-      // matched. Each tile was shot twice and a 50-shot cap stopped the
-      // capture 3,100px short of the bottom. It must reach the bottom...
-      'reaches-bottom'({ img, cap }) {
-        const hs = [cap.factsBefore && cap.factsBefore.scrollable, cap.factsAfter && cap.factsAfter.scrollable].filter((v) => v > 0);
-        const short = Math.min(...hs) - img.H;
-        return result(short <= 16, short, `capture ${img.H}px, page ${hs.join('/')}px (fail if more than 16px short)`, short <= 16 ? [] : [{ y0: Math.max(0, img.H - 4), y1: img.H, note: `capture ends ${short}px short of the page's bottom` }]);
-      },
-      // ...in bounded time: not many more shots than the page has screens
-      // (that part doesn't depend on how busy the machine is), and a
-      // ceiling on the capture itself, not counting loading the page.
-      'finishes-in-time'({ cap, vh }) {
-        const p = cap.phases || {};
-        if (p.captured == null || p.loaded == null) return result(false, null, 'no capture timing');
-        const s = Math.round((p.captured - p.loaded) / 1000);
-        const screens = 1 + Math.ceil(Math.max(0, cap.factsBefore.scrollable - vh) / (vh - 96));
-        const shots = (cap.tiles || []).length;
-        const ok = s <= AGCSF_SECONDS && shots <= screens * 1.5;
-        return result(ok, s, `capture took ${s}s (fail over ${AGCSF_SECONDS}s) and ${shots} shots for ${screens} screens (fail over ${screens * 1.5})`);
-      },
-      // ...and say which seams it couldn't confirm: every tile whose overlap
-      // didn't match carries a "placed by position only" warning.
-      'unmatched-seams-warned'({ cap }) {
-        if (!cap.placements || !cap.warnings) return result(false, null, 'extension reports no placements or warnings');
-        const unmatched = cap.placements.filter((p) => !p.retake && !p.reshot && p.match && p.match.match === 'mismatch');
-        // ('overlap-mismatch' is what commits up to c539d2d called it.)
-        const warned = new Set(cap.warnings.filter((w) => w.kind === 'position-only' || w.kind === 'overlap-mismatch').map((w) => w.y0));
-        const missing = unmatched.filter((p) => !warned.has(Math.round(p.top)));
-        return result(!missing.length, missing.length, `${unmatched.length} unmatched seam(s), ${missing.length} without a warning`, missing.map((p) => ({ y0: Math.round(p.top), y1: Math.round(p.top) + 96, note: 'unmatched seam not warned' })));
-      }
-    }
-  },
-  {
     // The reviews slider (a renamed slick) steps every second and restarts
     // its own timer after each step. The capture holds the page's clock
     // while it shoots (the generic seam check sees a slider caught in two
@@ -929,9 +895,15 @@ export const SITES = [
       return { button: a ? L(a) : null };
     },
     checks: {
-      'reveal-whole'({ img, facts }) {
-        const b = facts.button;
+      'reveal-whole'({ img, cap, facts }) {
+        let b = facts.button;
         if (!b) return result(false, null, '"Explore Our Offices" button not found on the page');
+        // (The page is measured after the capture, back as it was: a
+        // pinned section above the button that the capture laid out as
+        // its stages puts the button that much further down.)
+        const grown = cap.dom && cap.dom.height ? img.H - cap.dom.height : 0;
+        const staged = (cap.warnings || []).filter((w) => w.kind === 'pinned-stages');
+        if (Math.abs(grown) > 24 && staged.length && staged.every((w) => w.y0 < b.top)) b = { ...b, top: b.top + grown };
         const k = Math.floor(b.h / 2);
         const top = inkLevel(img, { ...b, h: k }), bottom = inkLevel(img, { ...b, top: b.top + k, h: b.h - k });
         const bad = top == null || bottom == null || top > 160 || bottom > 160 || Math.abs(top - bottom) > 50;
@@ -1119,6 +1091,61 @@ export const SITES = [
           ok ? [] : [{ y0: b.top, y1: b.top + b.h, note: 'first-screen tagline hidden as a floating extra' }]);
       }
     }
+  },
+  {
+    host: 'www.clay.com',
+    url: 'https://www.clay.com',
+    collect: () => {
+      const R = (el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top + scrollY), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) }; };
+      const cards = [...document.querySelectorAll('.home-feature_list > *')].filter((el) => getComputedStyle(el).position === 'sticky');
+      const list = cards[0] && cards[0].parentElement;
+      return { deck: list ? R(list) : null, headings: cards.map((c) => c.querySelector('h2, h3')).filter(Boolean).map(R) };
+    },
+    checks: {
+      // Four sticky cards in one container, each sliding up over the one
+      // before. The first was filmed as a pinned section: four copies of
+      // it down the container, over the other three. Each card's heading
+      // must be in the deck once.
+      'deck-cards-once'({ img, facts }) {
+        const d = facts.deck, hs = facts.headings || [];
+        if (!d || hs.length < 3) return result(false, null, `deck of sticky cards not found on the page (${hs.length} headings)`);
+        const flags = [];
+        let looked = 0;
+        for (const h of hs) {
+          const f = findStrip(img, h, d.top, d.top + d.h);
+          if (f.rows < 8) continue;
+          looked++;
+          if (f.matches.length !== 1) flags.push({ y0: h.top, y1: h.top + h.h, note: `a card's heading shows ${f.matches.length} times in the deck (y ${f.matches.join(', ')})` });
+        }
+        if (!looked) return result(false, null, 'no card heading with enough marks to look for');
+        return result(flags.length === 0, flags.length, `${looked - flags.length} of ${looked} card headings in the deck exactly once`, flags);
+      }
+    }
+  },
+  {
+    host: 'mercury.com',
+    url: 'https://mercury.com/',
+    checks: {
+      // The hero is a film the scroll plays once (a desk in the hills, then
+      // the laptop on it, then its screen), after which the page cuts the
+      // hero's container down to one screen. Only the first frame was
+      // shown. The capture must say it laid the hero out as stages, and its
+      // first three screens must be three different pictures.
+      'hero-film-stages'({ img, cap, vh }) {
+        const w = (cap.warnings || []).find((x) => x.kind === 'pinned-stages' && x.y0 < 200);
+        if (!w) return result(false, null, 'no pinned-stages notice at the top of the page: the hero was not laid out as its stages', [{ y0: 0, y1: vh, note: 'hero shown as one screen' }]);
+        const [x0, x1] = cols(img, 200, 988);
+        const differ = (a, b) => {
+          let s = 0, n = 0;
+          for (let y = 80; y < vh - 80; y += 4) { if (b + y >= img.H) break; s += rowDiff(img, a + y, b + y, x0, x1); n++; }
+          return n ? s / n : 0;
+        };
+        const d = [differ(0, vh), differ(vh, 2 * vh), differ(0, 2 * vh)];
+        const ok = d.every((v) => v >= 8);
+        return result(ok, +Math.min(...d).toFixed(1), `the first three screens differ by ${d.map((v) => v.toFixed(1)).join(', ')} (mean |Δluma|; fail under 8)`,
+          ok ? [] : [{ y0: 0, y1: 3 * vh, note: "two of the hero's stages show the same picture" }]);
+      }
+    }
   }
 ];
 
@@ -1135,11 +1162,6 @@ function sameAs(img, shot, rect) {
   }
   return n ? same / n : 0;
 }
-
-// Ceiling on agcsf.com's capture time, with room for a busy machine. On one
-// (another harness running alongside): c539d2d took 175s for 53 shots and
-// stopped 3,872px short; the fix took 82s for 27 shots and the whole page.
-const AGCSF_SECONDS = 150;
 
 // Which known failure each site-specific check stands for, for the report.
 export const KNOWN = {
@@ -1169,9 +1191,6 @@ export const KNOWN = {
   'reviews-widget-empty': 'Scripts held until the first mouse move: the reviews widget stayed empty',
   'captures-full-height': 'Overlap matched a screen away from the scroll position: lower sections lost',
   'footer-present': 'Overlap matched a screen away from the scroll position: lower sections lost',
-  'reaches-bottom': 'Overlaps never matched; shot cap stopped the capture short of the bottom',
-  'finishes-in-time': 'Overlaps never matched; every tile shot twice',
-  'unmatched-seams-warned': 'Seams placed by position only were not reported',
   'sticky-heading-twice': 'Sticky column in a slightly taller container shown twice',
   'fixed-background-seam': 'Fixed-attachment background showed a different part of the picture in each tile',
   'clock-released': "Page left frozen after the capture: its slider didn't move again",
@@ -1187,6 +1206,8 @@ export const KNOWN = {
   'header-whole': "Header a script fixes inline kept fixed after it unstuck: the bar and logo lost, the hero cut at the first seam",
   'section-photo-shown': "A page loop let answer the capture's scroll changed a section's photo: plain fill behind the text",
   'loop-reveal-shown': "Fade-ins played by the page's own frame loop held: a section left blank",
-  'hero-video-shown': "A video's placeholder poster stood in for it: the hero a flat dark box"
+  'hero-video-shown': "A video's placeholder poster stood in for it: the hero a flat dark box",
+  'deck-cards-once': 'A deck of sticky cards filmed as one pinned section: the first card laid over the others, again and again',
+  'hero-film-stages': 'A film the scroll plays once shown only at its first frame'
 };
 

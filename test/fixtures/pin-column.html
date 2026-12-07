@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a picture a script holds in place beside a column of cards</title>
+<!-- Bands 0-4 (1000px), then a section 1800px tall: at the left a column of
+     four cards, 450px each; at the right, two thirds of the page wide, a
+     picture 700px tall (magenta, with a few marks) that starts at the top
+     of the section. A script holds the picture on screen while the cards
+     scroll by, the way spaceandcompany.com does: once the section's top
+     has reached the top of the window it gives the picture a class that
+     makes it `position: fixed`, and when the section's end comes up it
+     swaps that for one that leaves it `absolute` at the section's foot.
+     Then bands 5-14. A visitor sees one picture beside the cards. The
+     capture must show the picture once, at the top of the section where
+     the page's flow has it, with all four cards, and reach the page's end. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  #split{position:relative;height:1800px;background:#fff}
+  #cards{position:absolute;left:0;top:0;width:480px}
+  .card{height:450px;box-sizing:border-box;padding:30px;font:22px/30px sans-serif;color:#fff}
+  #hold{position:absolute;left:520px;top:0;width:860px;height:1800px}
+  #pic{position:absolute;left:0;top:0;width:860px;height:700px;background:rgb(255,0,255)}
+  #pic.fixed{position:fixed;top:0;left:520px}
+  #pic.foot{position:absolute;top:auto;bottom:0;left:0}
+  #pic i{position:absolute;background:#000}
+</style>
+<script src="bands.js"></script>
+<div id="above"></div>
+<section id="split">
+  <div id="cards">
+    <div class="card" style="background:rgb(200,40,40)">One: client experience.</div>
+    <div class="card" style="background:rgb(40,90,200)">Two: find your agent.</div>
+    <div class="card" style="background:rgb(40,160,70)">Three: join our team.</div>
+    <div class="card" style="background:rgb(150,60,170)">Four: meet our staff.</div>
+  </div>
+  <div id="hold"><div id="pic"></div></div>
+</section>
+<div id="below"></div>
+<script>
+  addBands(document.getElementById('above'), 0, 5);
+  addBands(document.getElementById('below'), 5, 10);
+  const pic = document.getElementById('pic'), split = document.getElementById('split');
+  let seed = 23;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 40; i++) {
+    const m = document.createElement('i');
+    m.style.cssText = `left:${Math.floor(rnd() * 600)}px;top:${20 + Math.floor(rnd() * 640)}px;width:${20 + Math.floor(rnd() * 70)}px;height:${4 + Math.floor(rnd() * 8)}px`;
+    pic.appendChild(m);
+  }
+  const pin = () => {
+    const r = split.getBoundingClientRect();
+    pic.classList.toggle('fixed', r.top <= 0 && r.bottom > 700);
+    pic.classList.toggle('foot', r.bottom <= 700);
+  };
+  addEventListener('scroll', pin, { passive: true });
+  pin();
+</script>

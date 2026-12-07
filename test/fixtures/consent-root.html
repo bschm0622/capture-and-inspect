@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a consent box mounted beside the body, in a closed shadow root</title>
+<!-- A consent manager's host is a zero-size `position: fixed` box appended
+     to <html> itself, after <body>, with a closed shadow root that holds
+     the box a visitor sees: fixed, centred near the bottom of the window
+     (magenta, with two buttons), as Transcend's is on www.clay.com. A
+     second one (a "back to top" pill) is mounted the same way once the
+     page has scrolled past 300px. Neither belongs in the capture: a walk
+     of the page that starts at <body> never meets them, and they are
+     stamped into every tile. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+</style>
+<script src="bands.js"></script>
+<main id="m"></main>
+<script>
+  addBands(document.getElementById('m'), 0, 25);
+  const mount = (css, html) => {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;z-index:2147483647';
+    document.documentElement.appendChild(host);
+    host.attachShadow({ mode: 'closed' }).innerHTML = `<style>${css}</style>${html}`;
+  };
+  mount('.box{position:fixed;left:379px;bottom:22px;width:630px;height:160px;border-radius:12px;background:rgb(255,0,255);font:15px/22px sans-serif}',
+    '<div><div class="box" role="region" aria-label="Cookies">We use cookies <button type="button">Accept all</button> <button type="button">More choices</button></div></div>');
+  let added = false;
+  addEventListener('scroll', () => {
+    if (added || scrollY < 300) return;
+    added = true;
+    mount('.pill{position:fixed;right:24px;bottom:24px;width:120px;height:44px;border-radius:22px;background:rgb(255,0,255)}',
+      '<div class="pill"><button type="button" aria-label="Back to top">Top</button></div>');
+  });
+</script>

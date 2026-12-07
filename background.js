@@ -627,8 +627,9 @@ async function stitchTiles(tab, info) {
       }
     }
     for (const b of res.broken || []) {
-      if (brokenSeen.has(`${b.y0} ${b.y1}`)) continue;
-      brokenSeen.add(`${b.y0} ${b.y1}`);
+      const key = b.id != null ? `image ${b.id}` : `${b.y0} ${b.y1}`;
+      if (brokenSeen.has(key)) continue;
+      brokenSeen.add(key);
       warnings.push({ kind: 'image-failed', y0: b.y0, y1: b.y1, note: `an image (y ${b.y0}-${b.y1}) failed to load, and again when asked for once more; its place is empty` });
     }
     for (const b of res.noFrame || []) {
@@ -955,6 +956,17 @@ async function runCapture(tab) {
     step('inject');
     await sendToTab(tab.id, { cmd: 'wake' }).catch(() => {});
     step('wake');
+    // Sections that play as the page scrolls past them (a film scrubbed by
+    // the scroll, a section a script pins) are filmed now, stage by stage,
+    // while the page still runs them: the next step switches them off.
+    // (The page's other scroll triggers are held off meanwhile: see
+    // quietTriggers.)
+    const main = (func, args = []) => chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func, args }).catch(() => {});
+    await main(quietTriggers, [true]);
+    const pre = await sendToTab(tab.id, { cmd: 'prefilm' }).catch(() => null);
+    await main(quietTriggers, [false]);
+    step('prefilm');
+    perf.prefilm = pre && pre.times || null;
 
     // Switch off GSAP ScrollTrigger before measuring the page. Pinned
     // scroll-storytelling sections add screens of scroll distance, so tiling
@@ -1027,7 +1039,7 @@ async function runCapture(tab) {
     step('store');
     const timings = {
       tilesMs: t1 - t0, encodeMs: t3 - t2, storeMs: Date.now() - t3, bands: image.bands.length,
-      steps: rounded(perf.steps), prepare: perf.prepare,
+      steps: rounded(perf.steps), prefilm: perf.prefilm, prepare: perf.prepare,
       tiles: perf.tiles.map((t) => ({ ...rounded(t), ...(t.page ? { page: rounded(t.page) } : {}) }))
     };
     await chrome.storage.local.set({
@@ -1082,32 +1094,49 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // async response
   }
 
-  if (msg.type === 'startInspect' || msg.type === 'startPalette') {
-    const file = msg.type === 'startPalette' ? 'palette.js' : 'inspect.js';
+  // The page side asks for a shot of the screen while it prepares the
+  // page: a pinned section photographed at one of its stages (content.js
+  // photoStages). Only while a capture is running, and only for its tab.
+  if (msg.type === 'cleanshot-shoot') {
+    if (!capturing || !sender.tab || sender.tab.id !== waitTab) { sendResponse(null); return; }
     (async () => {
-      const tab = await resolveTab(msg.tabId);
-      if (!tab || !isCapturable(tab.url)) { sendResponse({ error: 'not-capturable' }); return; }
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [file] });
-        sendResponse({ ok: true });
-      } catch (e) { sendResponse({ error: String(e.message || e) }); }
-    })();
-    return true;
-  }
-
-  // Inspector asks for a shot of the visible viewport to crop the element from.
-  if (msg.type === 'captureViewport') {
-    (async () => {
-      try {
-        const winId = sender.tab ? sender.tab.windowId : undefined;
-        sendResponse(await chrome.tabs.captureVisibleTab(winId, { format: 'png' }));
-      } catch (e) { sendResponse(null); }
+      try { sendResponse(await throttledCapture(sender.tab.windowId)); } catch (e) { sendResponse(null); }
     })();
     return true;
   }
 });
 
 chrome.action.onClicked.addListener((tab) => { runCapture(tab); });
+
+// Injected into the page (MAIN world), so it must be self-contained. While
+// the page side films the sections a script pins (content.js prefilm), it
+// scrolls the page through them, and every other scroll trigger the page
+// has would answer that scrolling: a reveal further down starts playing,
+// out of sight, and is then in a state that switching ScrollTrigger off
+// (below) leaves hidden (www.clunegc.com's row of photographs, whose
+// trigger sits a pinned section's length too high, vanished that way). So
+// for the filming, triggers that pin nothing and aren't inside something
+// pinned are disabled as they stand, and enabled again after it, before
+// they are all switched off for good.
+function quietTriggers(off) {
+  const ST = window.ScrollTrigger ||
+    (window.gsap && window.gsap.core && window.gsap.core.globals().ScrollTrigger);
+  if (!ST) return -1;
+  const KEY = '__cleanShotQuiet';
+  if (off) {
+    const all = ST.getAll();
+    const pins = all.map((t) => t.pin).filter(Boolean);
+    if (!pins.length) return 0;
+    const held = all.filter((t) => !t.pin && t.enabled !== false && !(t.trigger && pins.some((p) => p.contains(t.trigger))));
+    held.forEach((t) => { try { t.disable(false, true); } catch (e) {} });
+    Object.defineProperty(window, KEY, { value: held, configurable: true, enumerable: false });
+    return held.length;
+  }
+  const held = window[KEY] || [];
+  held.forEach((t) => { try { t.enable(false, false); } catch (e) {} });
+  delete window[KEY];
+  return held.length;
+}
 
 // Injected into the page (MAIN world), so it must be self-contained. Kills
 // every ScrollTrigger, which removes pin spacers and puts pinned sections

@@ -420,6 +420,19 @@ export const FIXTURES = [
     }
   },
   {
+    name: 'consent-root', file: 'consent-root.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => bandsInPlace(img),
+      // The consent box and the pill (magenta), mounted on <html> beside
+      // the body in closed shadow roots: neither may show anywhere.
+      'floats-hidden': ({ img }) => {
+        const runs = rowsWith(img, [255, 0, 255], { min: 4 });
+        return result(runs.length === 0, runs.length, `${runs.length} place(s) in the capture show a box mounted beside the body`,
+          runs.map((r) => ({ ...r, note: 'consent box or pill in the capture' })));
+      }
+    }
+  },
+  {
     name: 'header-swap', file: 'header-swap.html', settleMs: 500,
     checks: {
       'bands-in-place': ({ img }) => bandsInPlace(img, { top: 120 }),
@@ -451,6 +464,228 @@ export const FIXTURES = [
           if (!near(got, c)) flags.push({ y0: y - 250, y1: y + 250, note: `item ${k + 1}: the panel column shows ${rgbText(got)}, not its picture ${rgbText(c)}` });
         });
         return result(flags.length === 0, flags.length, `${4 - flags.length} of 4 items have their own picture beside them`, flags);
+      }
+    }
+  },
+  {
+    name: 'sticky-deck', file: 'sticky-deck.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 4680 });
+        return result(above.pass && below.pass, above.value + below.value, `above the deck: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Each of the four cards (y 2000 + 680k, 640px tall) shows its own
+      // colour from top to bottom, in the plain strip at its right, and
+      // the deck's own background shows in the 40px between two cards: no
+      // card lies over another.
+      'each-card-once': ({ img }) => {
+        const want = [[200, 40, 40], [40, 90, 200], [40, 160, 70], [150, 60, 170]];
+        const flags = [];
+        want.forEach((c, k) => {
+          const y = 2000 + 680 * k;
+          for (const at of [30, 160, 320, 480, 610]) {
+            const got = meanBox(img, 1260, 60, y + at - 10, y + at + 10);
+            if (near(got, c, 24)) continue;
+            flags.push({ y0: y, y1: y + 640, note: `card ${k + 1}: its place shows ${rgbText(got)} at y ${y + at}, not its own ${rgbText(c)}` });
+            return;
+          }
+          if (k === 3) return;
+          const gap = meanBox(img, 1260, 60, y + 650, y + 670);
+          if (!near(gap, [244, 241, 234], 24)) flags.push({ y0: y + 640, y1: y + 680, note: `the gap below card ${k + 1} shows ${rgbText(gap)}, not the deck's background` });
+        });
+        return result(flags.length === 0, flags.length, `${flags.length ? 'some' : 'all four'} cards shown whole in their own place`, flags);
+      }
+    }
+  },
+  {
+    name: 'pinned-scrub', file: 'pinned-scrub.html', settleMs: 800,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 5472 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Each of the four screens of the container (y 2000 + 868k) shows
+      // that stage: the video's colour at the left, the canvas's at the
+      // right.
+      'each-stage-shown': ({ img }) => {
+        const video = [[200, 40, 40], [40, 90, 200], [40, 160, 70], [150, 60, 170]];
+        const canvas = [[230, 150, 30], [30, 190, 190], [220, 70, 140], [120, 200, 60]];
+        const flags = [];
+        for (let k = 0; k < 4; k++) {
+          const y = 2000 + 868 * k + 400;
+          const v = meanBox(img, 240, 200, y - 30, y + 30), c = meanBox(img, 880, 200, y - 30, y + 30);
+          const bad = [];
+          // (The film's white marks lighten the mean; the four colours are over 100 apart.)
+          if (!near(v, video[k], 70)) bad.push(`the video's place shows ${rgbText(v)}, not ${rgbText(video[k])}`);
+          if (!near(c, canvas[k], 30)) bad.push(`the canvas's place shows ${rgbText(c)}, not ${rgbText(canvas[k])}`);
+          if (bad.length) flags.push({ y0: 2000 + 868 * k, y1: 2868 + 868 * k, note: `stage ${k + 1}: ${bad.join('; ')}` });
+        }
+        return result(flags.length === 0, flags.length, `${4 - flags.length} of 4 stages shown with their own video frame and canvas picture`, flags);
+      }
+    }
+  },
+  {
+    name: 'pinned-intro', file: 'pinned-intro.html', settleMs: 800,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 4604 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Three screens from y 2000, one for each stage of the film, each
+      // with the video's colour at the left and the canvas's at the right.
+      'each-stage-shown': ({ img }) => {
+        const video = [[200, 40, 40], [40, 90, 200], [40, 160, 70]];
+        const canvas = [[230, 150, 30], [30, 190, 190], [220, 70, 140]];
+        const flags = [];
+        for (let k = 0; k < 3; k++) {
+          const y = 2000 + 868 * k + 400;
+          if (y + 30 > img.H) { flags.push({ y0: img.H - 10, y1: img.H, note: `stage ${k + 1}: past the end of the capture` }); continue; }
+          const v = meanBox(img, 240, 200, y - 30, y + 30), c = meanBox(img, 880, 200, y - 30, y + 30);
+          const bad = [];
+          if (!near(v, video[k], 70)) bad.push(`the video's place shows ${rgbText(v)}, not ${rgbText(video[k])}`);
+          if (!near(c, canvas[k], 30)) bad.push(`the canvas's place shows ${rgbText(c)}, not ${rgbText(canvas[k])}`);
+          if (bad.length) flags.push({ y0: 2000 + 868 * k, y1: 2868 + 868 * k, note: `stage ${k + 1}: ${bad.join('; ')}` });
+        }
+        return result(flags.length === 0, flags.length, `${3 - flags.length} of 3 stages shown with their own video frame and canvas picture`, flags);
+      }
+    }
+  },
+  {
+    name: 'script-pin', file: 'script-pin.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 4604 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Three screens from y 2000, one for each slide.
+      'each-slide-shown': ({ img }) => {
+        const want = [[230, 150, 30], [30, 190, 190], [220, 70, 140]];
+        const flags = [];
+        for (let k = 0; k < 3; k++) {
+          const y = 2000 + 868 * k + 400;
+          if (y + 30 > img.H) { flags.push({ y0: img.H - 10, y1: img.H, note: `slide ${k + 1}: past the end of the capture` }); continue; }
+          const c = meanBox(img, 880, 200, y - 30, y + 30);
+          if (!near(c, want[k], 30)) flags.push({ y0: 2000 + 868 * k, y1: 2868 + 868 * k, note: `screen ${k + 1} of the section shows ${rgbText(c)} where slide ${k + 1} is ${rgbText(want[k])}` });
+        }
+        return result(flags.length === 0, flags.length, `${3 - flags.length} of 3 slides shown, one screen each`, flags);
+      }
+    }
+  },
+  {
+    name: 'pinned-outside', file: 'pinned-outside.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 7208 });
+        return result(above.pass && below.pass, above.value + below.value, `above the sections: ${above.detail}; below them: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Six screens from y 2000: the first section's three slides, then
+      // the second's.
+      'each-slide-shown': ({ img }) => {
+        const want = [[200, 40, 40], [40, 90, 200], [40, 160, 70], [230, 150, 30], [30, 190, 190], [220, 70, 140]];
+        const flags = [];
+        want.forEach((c, k) => {
+          const y = 2000 + 868 * k + 434;
+          if (y + 30 > img.H) { flags.push({ y0: img.H - 10, y1: img.H, note: `screen ${k + 1}: past the end of the capture` }); return; }
+          const got = meanBox(img, 1140, 160, y - 30, y + 30);
+          if (!near(got, c, 45)) flags.push({ y0: 2000 + 868 * k, y1: 2868 + 868 * k, note: `screen ${k + 1} shows ${rgbText(got)}, not the slide ${rgbText(c)}` });
+        });
+        return result(flags.length === 0, flags.length, `${6 - flags.length} of 6 screens show their own slide`, flags);
+      }
+    }
+  },
+  {
+    name: 'pinned-still', file: 'pinned-still.html', settleMs: 500,
+    checks: {
+      // The frame once (868px), and the bands below straight after it.
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 2868 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      'frame-once': ({ img }) => {
+        const runs = rowsWith(img, [255, 0, 255], { min: 20 });
+        const ok = runs.length === 1 && runs[0].y0 >= 2290 && runs[0].y1 <= 2570;
+        return result(ok, runs.length, `the frame's mark shows in ${runs.length} place(s): ${runs.map((r) => `y ${r.y0}-${r.y1}`).join(', ') || 'none'}`,
+          ok ? [] : runs.map((r) => ({ ...r, note: 'the pinned frame, again' })));
+      }
+    }
+  },
+  {
+    name: 'strong-fades', file: 'strong-fades.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const a = bandsInPlace(img, { until: 1400 });
+        const b = bandsInPlace(img, { first: 7, top: 1800, until: 3600 });
+        const c = bandsInPlace(img, { first: 16, top: 4100 });
+        return result(a.pass && b.pass && c.pass, a.value + b.value + c.value, `${a.detail}; ${b.detail}; ${c.detail}`, [...a.flags, ...b.flags, ...c.flags]);
+      },
+      // Both blocks black from top to bottom: the one a strong CSS
+      // transition fades in, and the one a script animates.
+      'fades-arrived': ({ img }) => {
+        const flags = [];
+        for (const [what, y0, y1] of [['the block a CSS transition fades in', 1484, 1584], ['the block a script animates in', 3800, 3900]]) {
+          const bad = [];
+          for (let y = y0 + 4; y < y1 - 4; y++) if (Math.max(...meanBox(img, 200, 800, y, y + 1)) > 40) bad.push(y);
+          if (bad.length) flags.push({ y0, y1, note: `${what} is faded or missing in ${bad.length} of ${y1 - y0 - 8} rows` });
+        }
+        return result(flags.length === 0, flags.length, `${2 - flags.length} of 2 blocks opaque`, flags);
+      },
+      // ...in one shot a tile: a fade caught part-way has the tile above
+      // shot again once it is seen to have arrived, which gets there in
+      // the end at the cost of a shot or two a fade.
+      'no-tile-shot-again': ({ cap }) => {
+        if (!cap.placements) return result(false, null, 'extension reports no placements');
+        const extra = cap.placements.filter((p) => p.retake || p.reshot).length;
+        return result(extra === 0, extra, `${extra} shot(s) beyond one a tile`);
+      }
+    }
+  },
+  {
+    name: 'veil-reshoot', file: 'veil-reshoot.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => bandsInPlace(img, { top: 868 }),
+      // The hero's plain strip at the right (y 100-700) is its own dark
+      // blue, not white under the veil.
+      'hero-unveiled': ({ img }) => {
+        const got = [150, 400, 650].map((y) => meanBox(img, 1260, 100, y - 20, y + 20));
+        const ok = got.every((c) => near(c, [20, 40, 90], 24));
+        return result(ok, +Math.max(...got.map((c) => c[0])).toFixed(0), `the hero shows ${got.map(rgbText).join(', ')} (its own colour is rgb(20,40,90))`,
+          ok ? [] : [{ y0: 0, y1: 868, note: 'hero shot under the veil' }]);
+      }
+    }
+  },
+  {
+    name: 'pin-column', file: 'pin-column.html', settleMs: 500,
+    checks: {
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 1000 });
+        const below = bandsInPlace(img, { first: 5, top: 2800 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // The picture (magenta) once, where the page's flow has it: the 700
+      // rows from the top of the section.
+      'picture-once': ({ img }) => {
+        const runs = rowsWith(img, [255, 0, 255], { min: 40 });
+        const ok = runs.length === 1 && Math.abs(runs[0].y0 - 1000) <= 4 && Math.abs(runs[0].y1 - 1700) <= 4;
+        return result(ok, runs.length, `the picture shows in ${runs.length} place(s): ${runs.map((r) => `y ${r.y0}-${r.y1}`).join(', ') || 'none'} (its place is y 1000-1700)`,
+          ok ? [] : runs.map((r) => ({ ...r, note: 'the pinned picture, out of its place or again' })));
+      },
+      // Each of the four cards (450px each from y 1000) in its place.
+      'cards-in-place': ({ img }) => {
+        const want = [[200, 40, 40], [40, 90, 200], [40, 160, 70], [150, 60, 170]];
+        const flags = [];
+        want.forEach((c, k) => {
+          const y = 1000 + 450 * k + 300;
+          if (y + 20 > img.H) { flags.push({ y0: img.H - 10, y1: img.H, note: `card ${k + 1}: past the end of the capture` }); return; }
+          const got = meanBox(img, 100, 300, y - 20, y + 20);
+          if (!near(got, c, 24)) flags.push({ y0: 1000 + 450 * k, y1: 1450 + 450 * k, note: `card ${k + 1}: its place shows ${rgbText(got)}, not ${rgbText(c)}` });
+        });
+        return result(flags.length === 0, flags.length, `${4 - flags.length} of 4 cards in place`, flags);
       }
     }
   },

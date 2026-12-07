@@ -51,6 +51,7 @@ export const T = {
   copyBlocks: 16,
   copyMatch: 2,        // median over rows of mean |Δluma| (each row's own level taken out) for a block to repeat a copy above
   copyRun: 3,          // neighbouring blocks that repeat, every copy alike
+  copyShare: 0.9,      // ...and, for a full-width section, this share of the blocks with texture
   edgeInk: 0.1,        // share of the staged rows with marks at the capture's side edge
   edgeRatio: 3,        // ...this many times the share over the rest of the capture
   // truncation
@@ -670,17 +671,28 @@ export function stagedCopies(img, cap) {
     const y0 = Math.max(0, w.y0), y1 = Math.min(img.H, w.y1);
     if (n < 2 || y1 - y0 < 200) continue;
     const step = (y1 - y0) / n;
-    let run = 0, at = 0;
+    // A panel copied down its column is alike when its own columns
+    // repeat, whatever is beside it. A full-width section shown as screens
+    // is the same picture only when most of what has texture repeats: its
+    // stages often share a backdrop (www.clunegc.com's zooms out of one
+    // photograph behind text that changes), and a third of the width alike
+    // doesn't make them one stage shown again.
+    const panel = /copies down its column/.test(w.note || '');
+    let run = 0, at = 0, share = 0;
     for (let P = Math.round(step * 0.75); P <= Math.round(step * 1.25) && y0 + P < y1; P++) {
-      let r = 0;
+      let r = 0, longest = 0, textured = 0, alike = 0;
       for (let k = 0; k < NB; k++) {
         const d = blockDiff(k, P, y0, y1);
+        if (d != null) textured++;
+        if (d != null && d < T.copyMatch) alike++;
         r = d != null && d < T.copyMatch ? r + 1 : 0;
-        if (r > run) { run = r; at = P; }
+        longest = Math.max(longest, r);
       }
+      const sh = textured ? alike / textured : 0;
+      if (longest > run || (longest === run && sh > share)) { run = longest; at = P; share = sh; }
     }
     best = Math.max(best, run);
-    if (run >= T.copyRun) flags.push({ y0, y1, note: `the ${n} copies of a pinned panel are alike: ${run} neighbouring column blocks repeat every ${at}px` });
+    if (run >= T.copyRun && (panel || share >= T.copyShare)) flags.push({ y0, y1, note: `the ${n} copies of a pinned panel are alike: ${run} neighbouring column blocks repeat every ${at}px${panel ? '' : ` (${Math.round(share * 100)}% of the textured width)`}` });
     for (const [side, x] of [['left', 0], ['right', img.W - 1]]) {
       const inside = edgeShare(y0, y1, x);
       const outside = (edgeShare(0, y0, x) * y0 + edgeShare(y1, img.H, x) * (img.H - y1)) / Math.max(1, img.H - (y1 - y0));

@@ -1,20 +1,12 @@
 # Capture & Inspect
 
-A Chrome extension with three tools for working with the design of other sites:
+A Chrome extension that takes a full-page screenshot of the page you are
+on: it scrolls through the page, settles each section, and stitches the tiles
+into one clean PNG. Built for capturing marketing sites as style references,
+including the ones that move: sticky headers, reveals, pinned sections that
+play as you scroll, videos and canvases.
 
-1. **Full-page screenshot** — scrolls through a page, settles each section, and
-   stitches the tiles into one clean PNG. Built for capturing marketing sites as
-   style references.
-2. **Inspect element** — point at any element and read its exact computed styles,
-   then copy them as AI-ready context (Markdown), as CSS, or copy a screenshot of
-   just that element. Built for UI QA: hand an AI precise facts about what a
-   component looks like instead of a vague description.
-3. **Extract palette** — pull every color the page declares (text, backgrounds,
-   gradients, borders, shadows, SVG fills), ranked by how often it's used, and
-   export as a hex list, CSS variables, or a Tailwind config. Reads declared
-   values, not sampled pixels, so you get the site's real design tokens.
-
-Click the toolbar icon and pick a tool from the popup.
+Click the toolbar icon and the capture starts.
 
 ## Why not Chrome's built-in full-page capture?
 
@@ -37,9 +29,9 @@ extension fixes:
 3. Click **Load unpacked** and select this folder (the one with `manifest.json` in it)
 4. The camera icon appears in your toolbar — pin it if you like
 
-## Use — Full-page screenshot
+## Use
 
-Click the toolbar icon and choose **Full-page screenshot**. The popup shows a
+Click the toolbar icon. The popup shows a
 progress bar while it scrolls through the page and grabs each section. Because
 the progress bar lives in the toolbar popup (not on the page), the page itself
 never flickers. When it finishes, an **editor tab** opens with the screenshot.
@@ -57,29 +49,6 @@ the browser, the editor says so in a notice above the image, in plain
 words: the page changed while it was being shot, a video or animation shows
 a single moment, a section that changes as you scroll is shown as a series
 of screens, a video hadn't loaded, or the page was too long for one image.
-
-## Use — Inspect element
-
-Click the toolbar icon and choose **Inspect element**. The popup closes and
-the page enters pick mode: hover to highlight elements, click one to lock it in.
-A panel opens with its computed styles (typography, box model, colors, effects,
-layout). From there:
-
-- **Copy for AI** — a Markdown block (selector, size, styles, HTML snippet) with
-  a "describe what's wrong" prompt line, ready to paste into Claude/Cursor/etc.
-- **Copy CSS** — the styles as a CSS rule.
-- **Copy image** — a PNG of just that element (the panel hides itself for the
-  shot so it isn't included).
-- **Pick another** — reselect without leaving the mode. Press **Esc** to exit.
-
-## Use — Extract palette
-
-Click the toolbar icon and choose **Extract palette**. It scans the page's
-computed styles and opens a panel listing every color, ranked by usage, each
-tagged with its role (text / bg / border / shadow / icon). Click any swatch to
-copy its hex, or use the footer to copy the whole palette as a **hex list**,
-**CSS variables** (`--color-1: …`), or a **Tailwind** `colors` config. It reads
-declared color values, so photos and gradients-as-images won't muddy the result.
 
 ### In the editor
 
@@ -102,6 +71,10 @@ declared color values, so photos and gradients-as-images won't muddy the result.
 2. Pre-scrolls the whole page once to trigger lazy content and reveals.
 3. Scrolls tile-by-tile, waiting for images and JS animations to settle at
    each stop (≈0.5s), then captures the visible viewport.
+   Animations and transitions still running when a tile is about to be
+   shot are jumped to their end through the browser's own animation
+   interface, which reaches the ones a stylesheet rule can't (a page's
+   stronger rules, animations a script starts).
    Holds the page still while it shoots: sliders, animations and other
    changes the page makes on its own to anything already shot are put back
    before they're painted, canvases and paused videos are swapped for a
@@ -118,10 +91,25 @@ declared color values, so photos and gradients-as-images won't muddy the result.
 4. After the first tile, hides `fixed` overlays and sticky top-navs so they
    appear once at the top instead of repeating. Sticky *content* sections
    (pinned scroll-storytelling) are detected by position and left intact.
+   A section pinned on screen while the page scrolls past it is shown the
+   way a visitor meets it: as a series of screens, one for each stage,
+   when it changes as it goes, and once when it never changes. A
+   full-screen section alone in its scroll distance is photographed at
+   each stage, once it holds still, so the screens show what a visitor
+   sees there whatever the page builds it from (markup, a video or canvas
+   played by the scroll, a class on something around it, the browser's own
+   scroll timelines); a panel pinned beside a column of content is copied
+   stage by stage instead. A section a script pins (GSAP ScrollTrigger) gets the
+   same treatment, photographed before the capture switches the script
+   off, and so does a film the page plays only on the first scroll and
+   then puts away. A deck of sticky cards that slide up over one another
+   shows each card once, in its own place, and a picture a script holds
+   beside a column of content is shown once, where the page's flow has it.
    A bar fixed across the first screen with nothing in it to press (a
    tagline, a row of client logos) is kept there like the header; cookie
    boxes, popups and chat buttons, which always have something to press,
-   are hidden. A full-window layer fixed behind the page (a photo, or a
+   are hidden, wherever the page keeps them (in the body, beside it, or
+   inside a widget's closed shadow root). A full-window layer fixed behind the page (a photo, or a
    canvas the page draws as you scroll) is copied into each stretch of the
    page it shows through, as it looks with that stretch on screen.
 5. Stitches every tile into one image at your display's native resolution
@@ -141,6 +129,12 @@ declared color values, so photos and gradients-as-images won't muddy the result.
   longer to save (13 s for a 76,000px text page, up to about 50 s for one
   full of photos) and can't be copied to the clipboard whole past 32,767 CSS px
   (copy a selection, or download).
+- A section that plays as you scroll is shown at a few stages, about one
+  a screen of scrolling, not as every frame in between.
+- A page that carries several pinned sections across the screen on one
+  script (a sideways conveyor of sections, each eased towards the scroll
+  from positions measured when the page loaded) can still come out with
+  some of those sections empty or cut.
 - A part of the page that never stops moving (a word that rolls on a timer,
   a marker that fills in only while its section is mid-screen, a video) is
   shown as it was at the moment its tile was shot. Once in a while that

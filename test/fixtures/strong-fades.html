@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: fades in that a stylesheet rule can't hurry</title>
+<!-- Two black blocks on white sections, at opacity 0 until the scroll has
+     rested 300ms with them in view (so the pre-scroll's short stops never
+     set them off; the capture's own tiles do). The first (y 1484-1584)
+     fades in through a CSS transition of 1.2s after a 0.3s delay, written
+     under a selector padded with `:not(#x)`s and marked !important, the way
+     www.agcsf.com writes its own: it out-ranks the capture's rule that
+     squeezes every transition to 1ms, and runs at full length. The second
+     (y 3800-3900) is faded in by a script through element.animate over
+     1.4s after a 0.3s delay, as Framer Motion and Motion One do: no
+     stylesheet rule reaches that at all. A tile shot half a second after
+     its scroll catches both still transparent. The capture must show both
+     blocks opaque. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  .white{height:400px;background:#fff;position:relative}
+  .white.tall{height:500px}
+  .block{position:absolute;left:100px;top:84px;width:1000px;height:100px;background:#000;opacity:0}
+  .tall .block{top:200px}
+  html:not(#x1):not(#x2):not(#x3):not(#x4) body .block.css{transition:opacity 1.2s ease .3s !important}
+  html:not(#x1):not(#x2):not(#x3):not(#x4) body .block.css.in{opacity:1 !important}
+</style>
+<script src="bands.js"></script>
+<main id="m"></main>
+<script>
+  const m = document.getElementById('m');
+  const white = (cls, kind) => {
+    const w = document.createElement('section');
+    w.className = cls;
+    w.innerHTML = `<div class="block ${kind}"></div>`;
+    m.appendChild(w);
+  };
+  addBands(m, 0, 7);
+  white('white', 'css');
+  addBands(m, 7, 9);
+  white('white tall', 'js');
+  addBands(m, 16, 7);
+  const blocks = [...document.querySelectorAll('.block')].map((el) => ({ el, done: false }));
+  let rest = null;
+  addEventListener('scroll', () => {
+    clearTimeout(rest);
+    rest = setTimeout(() => {
+      for (const b of blocks) {
+        const r = b.el.getBoundingClientRect();
+        if (b.done || !(r.top < innerHeight * 0.85 && r.bottom > 0)) continue;
+        b.done = true;
+        if (b.el.classList.contains('css')) b.el.classList.add('in');
+        else b.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1400, delay: 300, fill: 'forwards', easing: 'ease' });
+      }
+    }, 300);
+  }, { passive: true });
+</script>

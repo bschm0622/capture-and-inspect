@@ -31,6 +31,7 @@
   let overlays = new Map();      // fixed or sticky element -> 'nav' | 'backdrop' | 'extra' | 'content'
   let frozenVideos = new Map();  // video -> {time, wasPlaying}
   let firstScreen = new Map();   // element -> HOLD values at scroll 0
+  let firstLooks = new Map();    // element on the first screen -> [opacity, visibility] when it was first shot
   let pinned = new Set();        // elements with a HOLD property held through the stylesheet
   let scrollLinked = new Map();  // element -> [[scrollTop, HOLD values]] seen while pre-scrolling
   let stops = [];                // scroll positions the pre-scroll sampled placement at
@@ -39,6 +40,7 @@
   let liveIds = new WeakMap();   // canvas -> id, so the worker can follow one across tiles
   let liveCount = 0;
   let topOffsets = new Map();    // element on the first screen -> vertical offset before pre-scrolling
+  let topLooks = new Map();      // element on the first screen -> [opacity, visibility] before pre-scrolling
   let fades = new Map();         // element -> {min, max, last, near, linked} opacity seen while pre-scrolling
   let held = [];                 // [{el, max}] scroll-linked fades and the most visible opacity they reached
   let backdrops = new Map();     // full-screen fixed layer -> colors seen while pre-scrolling
@@ -108,6 +110,7 @@
   // Inject CSS that neutralizes smooth scrolling and entrance animations so
   // each tile is captured in a stable end-state, and hides scrollbars.
   function injectStyle() {
+    if (styleEl) return;
     styleEl = document.createElement('style');
     styleEl.id = '__cleanShotStyle';
     styleEl.textContent = `
@@ -124,6 +127,7 @@
       [data-cleanshot-keep] { height: var(--cleanshot-height) !important; min-height: 0 !important; max-height: none !important; }
       [data-cleanshot-fade] { opacity: var(--cleanshot-op) !important; }
       [data-cleanshot-fade-tf] { transform: var(--cleanshot-tf) !important; translate: var(--cleanshot-tr) !important; }
+      [data-cleanshot-first] { opacity: var(--cleanshot-first-op) !important; visibility: var(--cleanshot-first-vis) !important; }
       [data-cleanshot-hide] { visibility: hidden !important; opacity: 0 !important; }
       [data-cleanshot-inflow] { position: absolute !important; top: var(--cleanshot-top) !important; left: var(--cleanshot-left) !important; right: auto !important; bottom: auto !important; width: var(--cleanshot-width) !important; margin: 0 !important; }
       [data-cleanshot-probe] { transition: none !important; }
@@ -183,6 +187,41 @@
       }
       pausedAnimations.push(anim);
     });
+  }
+
+  // The injected style squeezes every CSS animation and transition to 1ms,
+  // but a stylesheet rule only wins where the page's own rules don't
+  // out-rank it (www.agcsf.com writes its transitions under selectors
+  // padded with twenty `:not(#x)`s, and its 0.7s fades ran at full length:
+  // captions were shot a third faded in), and it says nothing to an
+  // animation a script starts itself (element.animate, which Framer Motion
+  // and Motion One use for their reveals). The browser's own account of
+  // what is animating has no such gaps: every animation still running that
+  // will end by itself within a few seconds is jumped to its end, which is
+  // where it was going. Not one that loops, one the browser plays by the
+  // scroll position, one the capture paused, nor a long one (a slow zoom,
+  // held where it is by pauseClockAnimations). With `near`, only what is
+  // on or near the screen. Returns how many were finished.
+  function finishAnimations(root, near) {
+    const vh = window.innerHeight;
+    let list = [];
+    try { list = root === document ? document.getAnimations() : root.getAnimations({ subtree: true }); } catch (_) { return 0; }
+    let n = 0;
+    for (const anim of list) {
+      if (anim.playState !== 'running' || pausedAnimations.includes(anim)) continue;
+      if (anim.timeline && typeof DocumentTimeline === 'function' && !(anim.timeline instanceof DocumentTimeline)) continue;
+      const t = anim.effect && anim.effect.getComputedTiming();
+      if (!t || t.iterations === Infinity || !Number.isFinite(t.endTime)) continue;
+      const at = typeof anim.currentTime === 'number' ? anim.currentTime : 0;
+      if (t.endTime - at > 3000) continue;
+      const el = anim.effect.target;
+      if (near && el) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom < -vh / 2 || r.top > vh * 1.5) continue;
+      }
+      try { anim.finish(); n++; } catch (_) {}
+    }
+    return n;
   }
 
   // A video player from another site can't be reached into, but the two
@@ -321,6 +360,8 @@
   // (a failed answer can be cached); one that still fails is reported.
   let retried = new WeakSet();
   let failedImages = new Set();
+  let brokenIds = new WeakMap();   // failed image -> id, so the worker reports each one once
+  let brokenCount = 0;
   const imageUrl = (img) => {
     const u = img.currentSrc || img.src || '';
     return /^(https?|file):/i.test(u) ? u : null;
@@ -662,9 +703,27 @@
     allElements().forEach((el) => {
       const r = el.getBoundingClientRect();
       if (r.height > 0 && r.top < vh && r.bottom > 0) {
-        firstScreen.set(el, holdValues(getComputedStyle(el)));
+        const cs = getComputedStyle(el);
+        firstScreen.set(el, holdValues(cs));
+        firstLooks.set(el, [cs.opacity, cs.visibility]);
       }
     });
+  }
+
+  // Wait until what the first screen showed before the pre-scroll shows
+  // again (see settleAtTop), or has stopped changing.
+  async function firstScreenBack() {
+    const looks = [...topLooks].filter(([el]) => el.isConnected);
+    const lookNow = () => looks.map(([el]) => { const cs = getComputedStyle(el); return [Number(cs.opacity), cs.visibility]; });
+    const away = (now) => now.filter(([op, vis], k) => Math.abs(op - looks[k][1][0]) > 0.02 || vis !== looks[k][1][1]).length;
+    let was = lookNow();
+    for (let t = 0, same = 0; t < 2500 && away(was); t += 100) {
+      await sleep(100);
+      const now = lookNow();
+      same = now.every(([op, vis], k) => Math.abs(op - was[k][0]) <= 0.005 && vis === was[k][1]) ? same + 100 : 0;
+      was = now;
+      if (same >= 400) break;
+    }
   }
 
   // The pre-scroll ends with a jump back to the top, and a busy page can
@@ -678,6 +737,16 @@
       const tf = getComputedStyle(el).transform;
       return tf === 'none' ? 0 : new DOMMatrix(tf).m42;
     };
+    // The same goes for what shows at all. A page that eases everything
+    // towards where the scroll is (its own smoothed scroll position, a
+    // loop that closes a tenth of the gap each frame) is still on its way
+    // back for a second or two after the jump to the top: www.agcsf.com
+    // draws a white veil over its hero as the page scrolls away and hides
+    // the hero behind it, and the first tile caught the veil half lifted,
+    // the hero washed out. So whatever on the first screen was fainter or
+    // hidden at some stop and isn't back to how it looked before the
+    // pre-scroll is waited for, until it is or has stopped changing.
+    await firstScreenBack();
     const moved = [...topOffsets].filter(([el]) => {
       const s = scrollLinked.get(el);
       if (!el.isConnected || !s) return false;
@@ -704,6 +773,36 @@
         if (now[k] !== v && !holds(el, k)) hold(el, k, v);
       });
     }
+  }
+
+  // The worker shoots the first tile again when the second disagrees with
+  // it. By then the page has answered the scroll down, and the capture's
+  // hold on the page's clock (background.js pageClock), which lets a fade
+  // in through and puts anything else back, won't let it answer the scroll
+  // back up: www.agcsf.com fades a white veil in over its hero as the page
+  // scrolls away, and the first tile, shot again, showed the hero under
+  // the veil. So for that shot whatever on the first screen is fainter,
+  // more solid or hidden compared with how the first shot showed it is put
+  // back to that, and let go again before the next tile.
+  let firstForced = new Set();
+  function restoreFirstLooks() {
+    for (const [el, [op, vis]] of firstLooks) {
+      if (!el.isConnected || el.hasAttribute('data-cleanshot-hide')) continue;
+      const cs = getComputedStyle(el);
+      if (Math.abs(Number(cs.opacity) - Number(op)) <= 0.02 && cs.visibility === vis) continue;
+      el.style.setProperty('--cleanshot-first-op', op);
+      el.style.setProperty('--cleanshot-first-vis', vis);
+      el.setAttribute('data-cleanshot-first', '');
+      firstForced.add(el);
+    }
+  }
+  function releaseFirstLooks() {
+    for (const el of firstForced) {
+      el.removeAttribute('data-cleanshot-first');
+      el.style.removeProperty('--cleanshot-first-op');
+      el.style.removeProperty('--cleanshot-first-vis');
+    }
+    firstForced = new Set();
   }
 
   // JS parallax below the fold (Design Museum Danmark's TweenMax handler,
@@ -776,6 +875,7 @@
       const tf = cs.transform;
       if (atTop && r.height > 0 && r.top < vh && r.bottom > 0) {
         topOffsets.set(el, matrixOf(tf).m42);
+        topLooks.set(el, [op, cs.visibility]);
       }
       // Only elements placed by anything other than the defaults are worth
       // following (a background position counts only with a picture).
@@ -941,6 +1041,21 @@
     for (let t = 0; t < 1500 && off(); t += 50) await sleep(50);
   }
 
+  // A veil: a big flat sheet of colour with nothing in it, laid over part
+  // of the page, that the page fades IN as that part scrolls away (a white
+  // wash over a hero as the visitor leaves it, a dimming over the section
+  // going out). Its most visible value hides what a visitor reads there,
+  // so it isn't a fade to hold at that value: it is left to the page,
+  // which has it clear whenever the part under it is in view.
+  function isVeil(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width * r.height < document.documentElement.clientWidth * window.innerHeight * 0.3) return false;
+    if (el.textContent.trim() || el.querySelector('img, picture, video, canvas, svg, iframe')) return false;
+    const cs = getComputedStyle(el);
+    if (/url\(/.test(cs.backgroundImage)) return false;
+    return cs.backgroundImage !== 'none' || !/rgba\([^)]*,\s*0\)|transparent/.test(cs.backgroundColor);
+  }
+
   // Hold each scroll-linked fade at the most visible value it reached, which
   // is how a visitor sees it once it's comfortably in view. Only page
   // content: not anything that floats over the page, and not the inside of
@@ -951,7 +1066,7 @@
     const list = [];
     for (const [el, f] of fades) {
       if (!f.linked || f.floats || f.max - f.min < 0.05 || !el.isConnected) continue;
-      if (!(el instanceof HTMLElement) || el.closest('svg') || pinnedToScreen(el)) continue;
+      if (!(el instanceof HTMLElement) || el.closest('svg') || pinnedToScreen(el) || isVeil(el)) continue;
       list.push({ el, max: f.max, tf: f.tf, r: el.getBoundingClientRect() });
     }
     fades = new Map();
@@ -1018,7 +1133,7 @@
         if (!pinned.has(el) && !pinnedToScreen(el)) fresh.push({ el, max: op, tf: [cs.transform, cs.translate], sc, r, grew: true });
         return;
       }
-      if (!html || op < was.op + 0.05 || el.closest('svg') || pinnedToScreen(el)) return;
+      if (!html || op < was.op + 0.05 || el.closest('svg') || pinnedToScreen(el) || isVeil(el)) return;
       fresh.push({ el, max: op, tf: [cs.transform, cs.translate], r });
     });
     if (!fresh.length) return;
@@ -1555,6 +1670,9 @@
         d.width = c.width;
         d.height = c.height;
         try { d.getContext('2d').drawImage(c, 0, 0); } catch (_) {}
+        // (A picture of one moment, not a canvas the page draws: nothing
+        // for the worker to shoot around.)
+        d.setAttribute('data-cleanshot-still', '');
       });
       resolve();
     }));
@@ -1568,17 +1686,21 @@
   // they looked too: a script that swaps pictures by inline opacity.
   function holdCopyStyles(node, looks) {
     const parts = Array.from(node.querySelectorAll('*'));
-    const list = looks ? [node, ...parts] : [node, ...node.querySelectorAll('[style]')];
+    // (With `looks`, every part that has a look to keep or a style of its
+    // own; a look left out (null) is one that never changes.)
+    const list = looks ? [node, ...parts.filter((c, k) => looks[k] || c.hasAttribute('style'))] : [node, ...node.querySelectorAll('[style]')];
+    const place = looks ? new Map(parts.map((c, k) => [c, k])) : null;
     const rules = list.map((c) => {
       const id = String(clones.length);
       clones.push(c);
       c.setAttribute('data-cleanshot-cid', id);
       const props = Array.from(c.style);
       let decl = props.map((p) => `${p}: ${c.style.getPropertyValue(p)} !important;`).join(' ');
-      const look = looks && c !== node ? looks[parts.indexOf(c)] : null;
+      const look = looks && c !== node ? looks[place.get(c)] : null;
       if (look) {
         if (!props.includes('opacity')) decl += ` opacity: ${look[0]} !important;`;
         if (!props.includes('visibility')) decl += ` visibility: ${look[1]} !important;`;
+        if (look[2] && !props.includes('display')) decl += ` display: ${look[2]} !important;`;
       }
       return `[data-cleanshot-cid="${id}"] { ${decl} }`;
     });
@@ -1680,6 +1802,13 @@
   // found). It is walked afresh at the start of every tile all the same, to
   // find a shadow root attached since to an element already in the page (a
   // custom element whose definition loaded late).
+  //
+  // The body isn't the whole page: a script can mount its box on <html>
+  // itself, beside the body (Transcend's consent manager on www.clay.com: a
+  // zero-size fixed host after </body>, its "We use cookies" box inside a
+  // closed shadow root, was never met by a walk of the body and was stamped
+  // into every tile). So whatever <html> holds besides the head and the
+  // body is walked too, and watched for.
   const SHADOW_HOSTS = /^(ARTICLE|ASIDE|BLOCKQUOTE|BODY|DIV|FOOTER|H[1-6]|HEADER|MAIN|NAV|P|SECTION|SPAN)$|-/;
   let walked = null;
   const walkWatch = new MutationObserver(() => { walked = null; });
@@ -1687,15 +1816,23 @@
     if (walked && !walkWatch.takeRecords().length) return walked;
     walkWatch.disconnect();
     const out = [];
+    const visit = (el) => {
+      out.push(el);
+      const shadow = SHADOW_HOSTS.test(el.tagName) ? shadowOf(el) : null;
+      if (shadow) walk(shadow);
+    };
     const walk = (root) => {
       walkWatch.observe(root, { childList: true, subtree: true });
-      root.querySelectorAll('*').forEach((el) => {
-        out.push(el);
-        const shadow = SHADOW_HOSTS.test(el.tagName) ? shadowOf(el) : null;
-        if (shadow) walk(shadow);
-      });
+      root.querySelectorAll('*').forEach(visit);
     };
     if (document.body) walk(document.body);
+    const html = document.documentElement;
+    walkWatch.observe(html, { childList: true });
+    for (const el of html.children) {
+      if (el === document.body || el === document.head || /^(HEAD|BODY|SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
+      visit(el);
+      walk(el);
+    }
     walked = out;
     return out;
   }
@@ -1891,6 +2028,14 @@
     const held = r.width >= document.documentElement.clientWidth * 0.9 && r.height >= window.innerHeight * 0.9 && heldFloats(el);
     if (held) r = held;
     const tall = r.height >= window.innerHeight * 0.6 && r.width >= document.documentElement.clientWidth * 0.5;
+    // (A tall one narrower than the page that was in the page's flow first
+    // is a column pinned beside what scrolls past it, not a section pinned
+    // alone: spaceandcompany.com holds a picture two thirds of the page
+    // wide in place, by a class that makes it fixed, while the cards
+    // beside it scroll by. Left fixed it rode along in every tile, and the
+    // tiles, matched against it, were placed 700px out and the capture
+    // ended 2300px short.)
+    if (tall && flowBoxes.get(el) && r.width < document.documentElement.clientWidth * 0.9) return 'flow';
     if (tall) return 'content';
     if (flowBoxes.get(el)) return 'flow';
     if (r.top <= 150 && r.top > -r.height && r.height < window.innerHeight * 0.6 &&
@@ -2038,7 +2183,13 @@
     el.setAttribute('data-cleanshot-probe', '');
     el.removeAttribute('data-cleanshot-inflow');
     dropInflowInline(el);
-    if (box && el.isConnected && getComputedStyle(el).position === 'fixed') {
+    // (Or parked somewhere else: a script that pins a column by making it
+    // fixed often leaves it `absolute` at the foot of its container once
+    // the page has scrolled past, and spaceandcompany.com's picture showed
+    // a second time there.)
+    const pos = box && el.isConnected ? getComputedStyle(el).position : '';
+    const parked = pos === 'absolute' && Math.abs(el.getBoundingClientRect().top + scroller.scrollTop - box.top) > 4;
+    if (pos === 'fixed' || parked) {
       el.style.setProperty('--cleanshot-top', '0px');
       el.style.setProperty('--cleanshot-left', '0px');
       el.style.setProperty('--cleanshot-width', `${box.width}px`);
@@ -2057,7 +2208,7 @@
     el.removeAttribute('data-cleanshot-probe');
   }
 
-  function hideOverlays(index) {
+  function hideOverlays(index, keepBackdrops = false) {
     const vh = window.innerHeight;
     if (index === 0) {
       hiddenEls = hiddenEls.filter((h) => {
@@ -2104,7 +2255,9 @@
         continue;
       }
       if (role === 'extra') hide(el, false);
-      else if (index > 0 && role !== 'content') hide(el, true);
+      // (For a shot of a pinned section's stage, a layer fixed behind the
+      // page stays: it is part of what that stage shows.)
+      else if (index > 0 && role !== 'content' && !(keepBackdrops && role === 'backdrop')) hide(el, true);
     }
     if (index > 0) stickyHeaders.forEach((el) => hide(el, true));
   }
@@ -2174,6 +2327,28 @@
   // container blank.
   function inHeaderZone(el) {
     return el.getBoundingClientRect().top + scroller.scrollTop <= 150 || shownHeight(el) <= 0;
+  }
+
+  // A deck of cards: several sticky boxes in one container, one under the
+  // other and as wide as each other, each sticking where the one before it
+  // stuck, so that it slides up over it (www.clay.com's four feature cards,
+  // 747px each in a container 2796px tall). The first card looks like a
+  // section pinned for three screens, and was filmed as one: four copies of
+  // it down the container, over the other three cards. But nothing in a
+  // deck takes turns in one place: laid out in the page's flow, each card
+  // already has a place of its own, where a visitor reads it before the
+  // next one covers it. So a card of a deck is never filmed and always goes
+  // back to its place in the flow, each one shown once.
+  function inStickyDeck(el) {
+    const p = el.parentElement;
+    if (!p) return false;
+    const r = el.getBoundingClientRect();
+    return Array.from(p.children).some((s) => {
+      if (s === el || !(s instanceof HTMLElement) || getComputedStyle(s).position !== 'sticky' || inHeaderZone(s)) return false;
+      const q = s.getBoundingClientRect();
+      const across = Math.min(r.right, q.right) - Math.max(r.left, q.left);
+      return q.height >= 150 && across >= Math.max(r.width, q.width) * 0.8;
+    });
   }
 
   function isPinnedSection(el) {
@@ -2298,128 +2473,762 @@
     return across.filter((dx) => Math.abs(dx - mid) <= 12).length >= moved.length * 0.6;
   }
 
+  // A copy of an element shows its videos empty too: a copied <video> has
+  // no frame. Each video with a frame to show is swapped, in the copy, for
+  // a canvas holding that frame, laid out as the video was (the page's
+  // rules for `video` don't reach a canvas, so its box, fit and place are
+  // written on it).
+  const STILL_PROPS = ['position', 'top', 'right', 'bottom', 'left', 'width', 'height', 'box-sizing', 'display', 'float',
+    'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'border-radius', 'transform', 'transform-origin', 'translate',
+    'z-index', 'object-fit', 'object-position', 'opacity', 'filter', 'mix-blend-mode', 'clip-path', 'mask-image', 'mask-size',
+    'mask-position', 'mask-repeat', 'mask-composite', 'flex-grow', 'flex-shrink', 'flex-basis', 'align-self', 'justify-self',
+    'order', 'grid-row', 'grid-column', 'min-width', 'min-height', 'max-width', 'max-height', 'aspect-ratio', 'vertical-align'];
+  function copyVideos(from, to) {
+    const all = (e) => [e, ...e.querySelectorAll('video')].filter((v) => v.tagName === 'VIDEO');
+    const src = all(from), dst = all(to);
+    src.forEach((v, i) => {
+      const d = dst[i];
+      if (!d || !d.parentNode || v.readyState < 2 || !v.videoWidth) return;
+      const c = document.createElement('canvas');
+      // (At most 1920 across: a frame of a 4K film is 33 MB a copy.)
+      const k = Math.min(1, 1920 / v.videoWidth);
+      c.width = Math.round(v.videoWidth * k);
+      c.height = Math.round(v.videoHeight * k);
+      try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch (_) { return; }
+      const cs = getComputedStyle(v);
+      if (v.getAttribute('class')) c.setAttribute('class', v.getAttribute('class'));
+      for (const prop of STILL_PROPS) c.style.setProperty(prop, cs.getPropertyValue(prop), 'important');
+      if (cs.display === 'inline') c.style.setProperty('display', 'inline-block', 'important');
+      c.setAttribute('data-cleanshot-still', '');
+      d.replaceWith(c);
+    });
+  }
+
+  // What a frame's videos and canvases show, apart from its DOM: a film
+  // the page plays by the scroll (a paused video whose time a script sets,
+  // a canvas it redraws) changes nothing in the markup. A video that is
+  // playing shows the clock's doing, not the scroll's, and says nothing
+  // here; nor does a canvas in `live`, seen changing while the page stood
+  // still. Canvases are read in a frame callback, after the page's own: a
+  // WebGL canvas holds its picture only through the frame that drew it.
+  // `unknown` says a canvas couldn't be read at all (drawn from another
+  // site, or empty outside the frame that drew it), or that the browser is
+  // playing an animation in the frame by the scroll position (a CSS
+  // scroll timeline, noted in `clock`), so the frame may change in ways
+  // this can't see.
+  const frameSamples = (canvases) => new Promise((resolve) => {
+    if (!canvases.length) return resolve([]);
+    requestAnimationFrame(() => resolve(canvases.map((c) => canvasSample([c]))));
+  });
+  async function mediaState(frame, live) {
+    const videos = Array.from(frame.querySelectorAll('video')).map((v) => (v.paused && v.readyState >= 2 ? v.currentTime : null));
+    const cv = Array.from(frame.querySelectorAll('canvas'));
+    const samples = await frameSamples(cv);
+    const blank = (x) => !x || !x.some((v, j) => j % 4 === 3 && v > 0);
+    const unknown = cv.some((c, i) => !live.has(c) && c.getBoundingClientRect().width >= 100 && blank(samples[i]));
+    let clock = [];
+    try {
+      clock = frame.getAnimations({ subtree: true }).filter((a) => a.timeline && !(a.timeline instanceof DocumentTimeline))
+        .map((a) => { const t = a.currentTime; return t == null ? null : typeof t === 'number' ? t : t.value; });
+    } catch (_) {}
+    return { videos, canvases: samples.map((x, i) => (live.has(cv[i]) ? null : x)), unknown, clock };
+  }
+  function mediaChanged(a, b) {
+    if (a.videos.some((t, i) => t != null && b.videos[i] != null && Math.abs(t - b.videos[i]) >= 0.05)) return true;
+    return a.canvases.some((x, i) => {
+      const y = b.canvases[i];
+      if (!x || !y || x.length !== y.length) return false;
+      let d = 0;
+      for (let j = 0; j < x.length; j++) d += Math.abs(x[j] - y[j]);
+      return d / x.length >= 3;
+    });
+  }
+
+  // Whether the scroll distance a container reserves below its pinned
+  // frame holds nothing of the page's flow: no other child reaches below
+  // the frame's own place (`depth` px down the container). Content that
+  // scrolls up over a pinned picture does, and that container is left
+  // alone.
+  function emptyTravel(frame, parent, depth) {
+    const top = parent.getBoundingClientRect().top;
+    return Array.from(parent.children).every((c) => {
+      if (c === frame || c.hasAttribute('data-cleanshot-clone')) return true;
+      const cs = getComputedStyle(c);
+      if (cs.display === 'none' || cs.position === 'absolute' || cs.position === 'fixed') return true;
+      const r = c.getBoundingClientRect();
+      return r.height < 2 || r.bottom - top <= depth + 2;
+    });
+  }
+
+  // Where a pinned frame sits in its container, and how many stages the
+  // scroll distance the container gives it makes: one a screen.
+  function pinGeometry(frame) {
+    const parent = frame.parentElement;
+    const y = scroller.scrollTop;
+    const r = frame.getBoundingClientRect();
+    const pr = parent.getBoundingClientRect();
+    const off = r.top - pr.top;
+    const h = r.height;
+    const travel = pr.height - off - h;
+    return { panel: !isPinnedSection(frame), parent, stick: parseFloat(getComputedStyle(frame).top) || 0, y, r, pr, off, h, travel, n: Math.round(travel / h) + 1, pageTop: r.top + y };
+  }
+
+  // A section pinned in a container that holds nothing else in the
+  // distance it scrolls through.
+  function pinnedAlone(el) {
+    if (shownHeight(el) <= 0 || !isPinnedSection(el) || !el.parentElement) return false;
+    const r = el.getBoundingClientRect();
+    return emptyTravel(el, el.parentElement, r.top - el.parentElement.getBoundingClientRect().top + r.height);
+  }
+
+  // Visit each stage of a pinned frame and copy it as it stands there.
+  async function visitStages(frame, g) {
+    const { panel, stick, off, travel, n, pageTop } = g;
+    const stages = [];
+    const liveCanvases = new Set();
+    const hadStyle = frame.hasAttribute('style');
+    let stillCap = 1500;
+    for (let k = 0; k < n; k++) {
+      if (g.inward && !g.inward.has(k)) { stages.push(null); continue; }
+      // (A film the page plays once is put away at the very end of its
+      // distance: mercury.com's was back on its first frame by the time
+      // the last stage was copied. Filmed ahead of the pre-scroll, the last
+      // stage stops a hair short, where the last frame is still showing.)
+      // (`inward`: this stage again, half a stage further in. See below.)
+      const inward = g.inward && g.inward.has(k) ? (k < (n - 1) / 2 ? 0.5 : -0.5) : 0;
+      scroller.scrollTo(0, Math.max(0, pageTop + travel * (k + inward) / (n - 1) - stick - (g.early && k === n - 1 ? 2 : 0)));
+      const tw = performance.now();
+      await raf();
+      await raf();
+      await sleep(150);
+      spentOn('filmWait', tw);
+      const t = performance.now();
+      await waitForVisibleImages(800);
+      spentOn('filmImages', t);
+      // (What the page eases towards where the scroll puts it, a scrubbed
+      // timeline or anything driven from a smoothed scroll position, is
+      // still arriving: www.agcsf.com's testimonials turn a second after
+      // the scroll does. One that never holds still is given up on, and
+      // the later stages wait less.)
+      const still = await holdsStill(frame, stillCap);
+      if (!still) stillCap = 400;
+      const eased = !still || holdsStill.took > 450;
+      times.filmStages = (times.filmStages || 0) + 1;
+      const tc = performance.now();
+      // (A video the page set to this stage's time may still be seeking.)
+      for (const v of frame.querySelectorAll('video')) {
+        if (!v.seeking) continue;
+        await new Promise((resolve) => {
+          v.addEventListener('seeked', resolve, { once: true });
+          setTimeout(resolve, 600);
+        });
+      }
+      // Canvases that change while the page stands still are drawn by
+      // the clock: found once, at the first stage.
+      if (k === 0) {
+        const cv = Array.from(frame.querySelectorAll('canvas'));
+        if (cv.length) {
+          const a = await frameSamples(cv);
+          await sleep(120);
+          const b = await frameSamples(cv);
+          cv.forEach((c, i) => {
+            if (a[i] && b[i] && a[i].some((x, j) => Math.abs(x - b[i][j]) > 8)) liveCanvases.add(c);
+          });
+        }
+      }
+      const media = await mediaState(frame, liveCanvases);
+      const stage = { at: off + travel * k / (n - 1), node: frame.cloneNode(true), media };
+      // (Its markup as the page has it, before the copy's canvases are
+      // drawn and its videos swapped for their frames.)
+      // (A frame a script pins has its own place rewritten at every stage:
+      // only what is in it counts.)
+      stage.html = panel ? null : g.spacer ? frame.innerHTML : stage.node.outerHTML;
+      await copyCanvases(frame, stage.node);
+      copyVideos(frame, stage.node);
+      // The panel's own look and place at this stage, for the copies (see
+      // below).
+      // (Its place is read with its own transform off: the copies carry
+      // that transform themselves.)
+      const box = frame.getBoundingClientRect();
+      const fcs = getComputedStyle(frame);
+      const look = { opacity: Number(fcs.opacity), transform: fcs.transform, translate: fcs.translate };
+      const saved = ['transform', 'translate'].map((p) => [p, frame.style.getPropertyValue(p), frame.style.getPropertyPriority(p)]);
+      frame.setAttribute('data-cleanshot-probe', '');
+      frame.style.setProperty('transform', 'none', 'important');
+      frame.style.setProperty('translate', 'none', 'important');
+      const fr = frame.getBoundingClientRect();
+      for (const [p, v, pr] of saved) { if (v) frame.style.setProperty(p, v, pr); else frame.style.removeProperty(p); }
+      // (Leaving no empty style attribute behind: the next stage's copy
+      // would differ from the first by it alone, and a section that
+      // never changes was laid out as its stages, the same screen over
+      // and over.)
+      if (!hadStyle && frame.getAttribute('style') === '') frame.removeAttribute('style');
+      frame.removeAttribute('data-cleanshot-probe');
+      stage.frameLook = { ...look, left: fr.left, width: fr.width };
+      stage.box = box;
+      stage.eased = eased;
+      stage.places = partPlaces(frame);
+      if (panel) stage.parts = shownParts(frame);
+      // How each part looks here, for the copy to keep: a script that
+      // swaps the pictures by inline opacity finds the copies too, and a
+      // page that marks the stage on something around the frame (a class
+      // or a number on its section, which its stylesheet turns into which
+      // quote or slide shows: www.agcsf.com's testimonials) changes
+      // nothing inside it at all.
+      stage.looks = Array.from(frame.querySelectorAll('*')).map((e) => {
+        const cs = getComputedStyle(e);
+        return [cs.opacity, cs.visibility, cs.display];
+      });
+      stages.push(stage);
+      spentOn('filmCopy', tc);
+    }
+    return stages;
+  }
+
+  // Lay a pinned frame out as its stages, if it has any (see
+  // filmPinnedSections).
+  function layStages(frame, g, stages) {
+    const { panel, parent, y, r, pr, off, h, travel, n } = g;
+    const tq = performance.now();
+    // The same at every stage, in its markup and in what its videos and
+    // canvases show.
+    const shot = !!stages[0].photo;
+    const filmed = shot ? stages.some((s) => !photoSame(stages[0].photo, s.photo)) : stages.some((s) => mediaChanged(stages[0].media, s.media));
+    // (A section also counts as changed when a part of it shows at one
+    // stage and not at another, whatever its markup says.)
+    const relooked = (a, b) => a.length !== b.length || a.some((x, k) => x[1] !== b[k][1] || x[2] !== b[k][2] || Math.abs(x[0] - b[k][0]) > 0.5);
+    const same = !filmed && (panel
+      ? stages.every((s) => partsChanged(stages[0].parts, s.parts, r.width * h) < 0.25)
+      : shot || stages.every((s) => s.html === stages[0].html && !relooked(stages[0].looks, s.looks)));
+    let once = false;
+    if (same) {
+      spentOn('filmCompare', tq);
+      if (g.retired) return;
+      // A section held on screen through a scroll distance that holds
+      // nothing else, never changing (a film the page meant to play by
+      // the scroll that didn't load, or one that only answers the
+      // mouse): every tile down that distance shows the same screen
+      // again. It is shown once, and the distance is taken out.
+      // (Only when all of it could be seen to hold still: a canvas that
+      // can't be read, or an animation the browser runs by the scroll
+      // position, may be playing a film this didn't see. Left pinned,
+      // each tile down its distance shows it as it stands there.)
+      const unseen = stages.some((st) => st.media.unknown || st.media.clock.some((t, i) => t !== stages[0].media.clock[i]));
+      if (panel || unseen || !emptyTravel(frame, parent, off + h)) return;
+      if (!shot) {
+        parent.style.setProperty('--cleanshot-height', `${off + h}px`);
+        parent.setAttribute('data-cleanshot-keep', '');
+        // (No longer pinned, and so not taken for the site's header.)
+        frame.setAttribute('data-cleanshot-unstick', '');
+        const top = Math.round(parent.getBoundingClientRect().top + scroller.scrollTop);
+        notes.push({ kind: 'pinned-once', y0: top, y1: Math.round(top + off + h), note: `a section that stays on screen while the page scrolls past it, without changing (y ${top}-${Math.round(top + pr.height)}), is shown once, ${Math.round(travel)}px shorter` });
+        return;
+      }
+      // (Photographed, the one shot stands for it: what the frame shows
+      // out of its pinned place, with the page's script still working
+      // from where the frame was, can be nothing at all.)
+      once = true;
+    }
+    // A frame that slides a row of cards sideways past a heading that
+    // stays put (tiquo.co's "Get to know Tiquo") repeats that heading in
+    // every copy, with cards cut off at both edges each time, and reads as
+    // a broken capture. It is shown
+    // once, as a visitor first meets it, and the space the page scrolls
+    // through for the slide is taken out.
+    const slide = !shot && slidesPastHeading(stages[0].places, stages[1].places);
+    const shown = slide || once ? [stages[0]] : stages.slice();
+    spentOn('filmCompare', tq);
+    const ti = performance.now();
+    // The page's script may size the container by how many frames it
+    // holds (agcsf.com's grew a screen per copy), so it keeps its height.
+    // A section alone in its container is laid out as whole screens, one
+    // under the other, and the container made as tall as they are: the
+    // distance the page scrolls through is rarely a whole number of
+    // screens, and copies spread over it overlapped or left gaps. (Where
+    // the container holds other content, or the copies sit beside a
+    // column, they keep their places down it.)
+    // (A stage at which the page has moved the frame off the side of the
+    // screen shows nothing of it.)
+    const vw = document.documentElement.clientWidth;
+    for (let k = shown.length - 1; k >= 0 && shown.length > 1; k--) {
+      const b = shown[k].box;
+      if (b && b.width > 0 && Math.min(b.right, vw) - Math.max(b.left, 0) < b.width * 0.25) shown.splice(k, 1);
+    }
+    const whole = !panel && !slide && emptyTravel(frame, parent, off + h);
+    if (whole) {
+      // (A stage that shows what the one before it shows adds nothing.)
+      for (let k = shown.length - 1; k > 0; k--) {
+        const twin = shot ? photoSame(shown[k - 1].photo, shown[k].photo)
+          : shown[k].html === shown[k - 1].html && !relooked(shown[k - 1].looks, shown[k].looks) && !mediaChanged(shown[k - 1].media, shown[k].media);
+        if (twin) shown.splice(k, 1);
+      }
+      shown.forEach((st, k) => { st.at = off + k * h; });
+    }
+    const height = slide ? off + h : whole ? off + shown.length * h : pr.height;
+    parent.style.setProperty('--cleanshot-height', `${height}px`);
+    parent.setAttribute('data-cleanshot-keep', '');
+    const ps = getComputedStyle(parent);
+    if (ps.position === 'static') {
+      unwrapped.push({ el: parent, style: parent.getAttribute('style') });
+      parent.style.setProperty('position', 'relative', 'important');
+    }
+    unwrapped.push({ el: frame, style: frame.getAttribute('style') });
+    frame.style.setProperty('visibility', 'hidden', 'important');
+    frame.style.setProperty('opacity', '0', 'important');
+    frame.setAttribute('data-cleanshot-filmed', '');
+    // A panel that slides or fades in as a whole was measured, and may
+    // have been copied, partway in (newmanroofing.com's sat 100px to the
+    // left and transparent until the page played its entrance, and every
+    // copy came out cut off at the left edge). Every copy takes the
+    // panel's look and place from the stage where it showed most, the
+    // way it rests once arrived.
+    const rest = stages.reduce((a, s) => (s.frameLook.opacity >= a.frameLook.opacity ? s : a), stages[0]).frameLook;
+    // Where the panel doesn't arrive but is moved by the page from stage to
+    // stage (www.agcsf.com slides a full-screen frame out to the left as
+    // the next section comes up: every copy took the last stage's place,
+    // off the side of the page, and the section came out blank), each
+    // copy keeps the place and look of its own stage.
+    const arriving = stages.some((s) => s.frameLook.opacity < rest.opacity - 0.05);
+    const lookOf = (st) => (arriving ? rest : st.frameLook);
+    const edge = pr.left + parseFloat(ps.borderLeftWidth);
+    // (Read once: read again after each copy went in, with the stylesheet
+    // just rewritten, it made the browser restyle the whole page, 200 ms a
+    // copy on agcsf.com.)
+    const borderTop = parseFloat(ps.borderTopWidth);
+    let after = frame;
+    for (const st of shown) {
+      const { at, node, looks } = st;
+      const look = lookOf(st);
+      node.setAttribute('data-cleanshot-clone', '');
+      node.setAttribute('aria-hidden', 'true');
+      for (const [p, v] of [['position', 'absolute'], ['top', `${at - borderTop}px`], ['left', `${look.left - edge}px`],
+        ['bottom', 'auto'], ['right', 'auto'], ['width', `${look.width}px`], ['height', `${h}px`], ['margin', '0'],
+        ['opacity', String(look.opacity)], ['transform', look.transform], ['translate', look.translate]]) {
+        node.style.setProperty(p, v, 'important');
+      }
+      // (Its parts keep how they looked at that stage as well.)
+      holdCopyStyles(node, panel ? looks : looks.map((x, k) => (stages.some((o) => o.looks.length !== looks.length || o.looks[k].join() !== x.join()) ? x : null)));
+      parent.insertBefore(node, after.nextSibling);
+      after = node;
+    }
+    spentOn('filmInsert', ti);
+    const top = Math.round(parent.getBoundingClientRect().top + scroller.scrollTop);
+    if (slide) notes.push({ kind: 'pinned-slide', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, sliding sideways as it goes (y ${top}-${Math.round(top + pr.height)}), is shown once at its first stage, ${Math.round(pr.height - off - h)}px shorter` });
+    else if (once) notes.push({ kind: 'pinned-once', y0: top, y1: Math.round(top + height), note: `a section that stays on screen while the page scrolls past it, without changing (y ${top}-${Math.round(top + pr.height)}), is shown once (photographed), ${Math.round(travel)}px shorter` });
+    else notes.push({ kind: 'pinned-stages', y0: top, y1: Math.round(top + height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, changing as it goes (y ${top}-${Math.round(top + height)}), is shown as ${shown.length} ${panel ? 'copies down its column' : shown.length === 1 ? 'screen' : 'screens'}, one for each stage${shot ? ' (photographed)' : ''}` });
+  }
+
+  // A film the page plays once: a section pinned at the top of its
+  // container with a video or a canvas the scroll drives, whose scroll
+  // distance the page takes away for good once a visitor has scrolled
+  // through it (mercury.com's hero: a video scrubbed from a desk in the
+  // hills into the laptop on it, in a container that drops from 2170px to
+  // one screen at the end). The pre-scroll plays it out, and by the time
+  // the pinned sections are looked at there is one screen left, showing
+  // the first frame. So such a section is filmed first, before anything
+  // else scrolls the page, the way a visitor arriving meets it; its stages
+  // are kept, and used if the page has since retired it.
+  // The stages of a frame as photographs (see photoStages), or null where
+  // they can't be had: the shots' budget is spent, the worker didn't
+  // answer, or every shot came out showing nothing.
+  async function shotStages(frame, g) {
+    if (g.panel || g.n > 8 || photos + g.n > MAX_PHOTOS) return null;
+    stickyHeaders.delete(frame);
+    let shots = await photoStages(frame, g);
+    if (shots) shots = shots.filter((st) => !photoBlank(st.photo));
+    if (!shots || !shots.length) return null;
+    if (shots.length < g.n) shots.forEach((st, k) => { st.at = g.off + g.travel * k / Math.max(1, shots.length - 1); });
+    return shots;
+  }
+
+  let prefilmed = [];
+  async function prefilmScrubs() {
+    const frames = allElements().filter((el) => el instanceof HTMLElement && getComputedStyle(el).position === 'sticky' &&
+      !inStickyDeck(el) && pinnedAlone(el) &&
+      (el.querySelector('canvas') || Array.from(el.querySelectorAll('video')).some((v) => v.paused)));
+    for (const frame of frames) {
+      if (frames.some((f) => f !== frame && f.contains(frame))) continue;
+      const g = pinGeometry(frame);
+      if (g.n < 2 || g.n > 8) continue;
+      prefilmed.push({ frame, g, stages: (await shotStages(frame, { ...g, early: true })) || await visitStages(frame, { ...g, early: true }) });
+    }
+  }
+
+  // Resolves once `frame` holds still: true, or false if it was still
+  // moving after `maxMs`. `took` is how long that was.
+  //
+  // Still means nothing in it, or in what holds it, has changed for a
+  // moment (markup, styles, a video seeking, an animation running), or,
+  // for a page that never stops writing styles, that nothing in it has
+  // moved or faded between four looks 100ms apart. A page that eases
+  // everything towards where the scroll is closes a share of the gap each
+  // frame for a second or more and goes on writing the same numbers after
+  // it has arrived; one with a ticker in the frame never arrives at all,
+  // and is given up on at `maxMs`.
+  function holdsStill(frame, maxMs) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      let last = t0;
+      const mo = new MutationObserver((list) => {
+        // (On the page's root only its inline style counts, where a script
+        // that eases the scroll keeps its numbers; other scripts mark the
+        // root with classes for reasons of their own.)
+        const root = (t) => t === document.body || t === document.documentElement;
+        if (list.some((m) => frame.contains(m.target) || (m.target.nodeType === 1 && m.target.contains(frame) && (!root(m.target) || m.attributeName === 'style')))) last = performance.now();
+      });
+      mo.observe(document.documentElement, { subtree: true, attributes: true, childList: true, characterData: true });
+      // Where the frame's larger parts are and how much they show.
+      const parts = [frame, ...Array.from(frame.querySelectorAll('*')).filter((e) => { const r = e.getBoundingClientRect(); return r.width >= 60 && r.height >= 24; }).slice(0, 80)];
+      const look = () => parts.map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height, Number(getComputedStyle(e).opacity)]; });
+      let was = look(), steady = 0, lookAt = t0;
+      const done = (ok, now) => {
+        mo.disconnect();
+        holdsStill.took = now - t0;
+        resolve(ok);
+      };
+      const tick = () => {
+        const now = performance.now();
+        if (Array.from(frame.querySelectorAll('video')).some((v) => v.seeking)) last = now;
+        // (A fade still running is finished, and what it sets off waited for.)
+        if (finishAnimations(frame.parentElement || frame, false)) { last = now; steady = 0; }
+        if (now - lookAt >= 100) {
+          const is = look();
+          steady = is.every((v, k) => v.every((x, j) => Math.abs(x - was[k][j]) <= (j === 4 ? 0.01 : 0.5))) ? steady + 1 : 0;
+          was = is;
+          lookAt = now;
+        }
+        // (The looks count only for a page that has kept writing for over
+        // half a second: before that, a frame nothing has touched yet looks
+        // as still as one that has arrived.)
+        if (now - last >= 150 || (steady >= 3 && now - t0 >= 600)) return done(true, now);
+        if (now - t0 >= maxMs) return done(false, now);
+        setTimeout(tick, 50);
+      };
+      setTimeout(tick, 50);
+    });
+  }
+
+  // A stage photographed. A copy of a frame's markup shows the stage only
+  // when the stage is written in that markup. It isn't when the page marks
+  // the stage on something around the frame for its stylesheet to act on,
+  // when the browser itself plays the frame by the scroll position (a CSS
+  // scroll timeline), when the picture is on a canvas that can't be read,
+  // or when the page eases everything towards the scroll position and the
+  // copies are made on the way. For those, the part of the screen the
+  // frame is pinned to is shot at each stage, once the page holds still,
+  // and the shots stand for the stages: what a visitor sees there, by
+  // construction. The worker takes the shot (its quota allows two a
+  // second); what floats over the page is hidden for it as for a tile.
+  const MAX_PHOTOS = 16;
+  let photos = 0;
+  async function shootBand(top, left, width, height) {
+    const url = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'cleanshot-shoot' }, (r) => { void chrome.runtime.lastError; resolve(r || null); });
+      } catch (_) { resolve(null); }
+    });
+    if (!url || typeof url !== 'string') return null;
+    try {
+      const bin = atob(url.slice(url.indexOf(',') + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const k = bmp.width / window.innerWidth;
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(width * k));
+      c.height = Math.max(1, Math.round(height * k));
+      c.getContext('2d').drawImage(bmp, Math.round(left * k), Math.round(top * k), c.width, c.height, 0, 0, c.width, c.height);
+      bmp.close();
+      return c;
+    } catch (_) { return null; }
+  }
+  // A shot shrunk to 48x30 greys, to tell two stages apart by.
+  function photoMarks(c) {
+    const t = document.createElement('canvas');
+    t.width = 48;
+    t.height = 30;
+    const x = t.getContext('2d', { willReadFrequently: true });
+    x.drawImage(c, 0, 0, 48, 30);
+    const d = x.getImageData(0, 0, 48, 30).data;
+    const out = new Uint8Array(48 * 30);
+    for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+    return out;
+  }
+  // (A shot of one flat colour shows nothing of the stage.)
+  const photoBlank = (a) => {
+    let lo = 255, hi = 0;
+    for (let i = 0; i < a.length; i++) { if (a[i] < lo) lo = a[i]; if (a[i] > hi) hi = a[i]; }
+    return hi - lo < 10;
+  };
+  const photoSame = (a, b) => {
+    let d = 0;
+    for (let i = 0; i < a.length; i++) d += Math.abs(a[i] - b[i]);
+    return d / a.length < 3;
+  };
+  async function photoStages(frame, g) {
+    const { stick, off, h, travel, n, pageTop, pr } = g;
+    const vw = document.documentElement.clientWidth;
+    const left = Math.max(0, pr.left), width = Math.min(vw, pr.right) - left;
+    // (Where on screen the frame is held: where it sticks, or where a
+    // script pins it.)
+    const bandTop = g.bandTop != null ? g.bandTop : stick;
+    const out = [];
+    let cap = 2500;
+    for (let k = 0; k < n; k++) {
+      scroller.scrollTo(0, Math.max(0, pageTop + travel * k / (n - 1) - stick - (k === n - 1 && k > 0 ? 2 : 0)));
+      await raf();
+      await raf();
+      hideOverlays(1, true);
+      await waitForVisibleImages(800);
+      cap = (await holdsStill(frame, cap)) ? cap : 800;
+      await raf();
+      await raf();
+      const tp = performance.now();
+      // (A section a script pins is shot where it sits at this stage: the
+      // box of its spacer, measured before, need not be where the script
+      // holds it.)
+      let box = { top: Math.max(0, bandTop), left, width, height: Math.min(h, window.innerHeight - Math.max(0, bandTop)) };
+      if (g.spacer) {
+        const b = frame.getBoundingClientRect();
+        const t = Math.max(0, b.top), l = Math.max(0, b.left);
+        box = { top: t, left: l, width: Math.min(vw, b.right) - l, height: Math.min(window.innerHeight, b.bottom) - t };
+        if (box.width < 50 || box.height < 50) return null;
+      }
+      const c = await shootBand(box.top, box.left, box.width, box.height);
+      spentOn('filmShots', tp);
+      if (!c) return null;
+      photos++;
+      c.setAttribute('data-cleanshot-still', '');
+      // (At its own size, whatever room the copy is given.)
+      for (const [p, v] of [['display', 'block'], ['width', `${box.width}px`], ['height', `${box.height}px`], ['max-width', 'none'], ['margin', '0']]) c.style.setProperty(p, v, 'important');
+      const node = document.createElement('div');
+      node.appendChild(c);
+      out.push({ at: off + travel * k / (n - 1), node, photo: photoMarks(c), html: '', looks: [], places: new Map(), media: { videos: [], canvases: [], unknown: false, clock: [] },
+        frameLook: { opacity: 1, transform: 'none', translate: 'none', left: box.left, width: box.width }, box: null });
+    }
+    return out;
+  }
+
+  // A section a script pins: GSAP's ScrollTrigger wraps it in a
+  // `div.pin-spacer` padded by the distance the page scrolls while the
+  // section stays on screen, and holds it there (`position: fixed`, or a
+  // transform that follows the scroll) as it plays an animation by how far
+  // that has gone: slides that take turns, a product assembled step by
+  // step, text swapped beside a picture. The capture switches ScrollTrigger
+  // off before it measures the page, which leaves the section in one state,
+  // its last: the rest of the story was lost. So before that, such a
+  // section is filmed like a pinned one: each stage visited, a screen
+  // apart, and copied as it stands. The copies go in once the page is
+  // prepared (layPinStages).
+  //
+  // Where the pin starts isn't written anywhere a page can't hide (the
+  // library is often bundled out of reach), so it is found by looking:
+  // half-way down the spacer's distance the section must sit at the same
+  // place on screen from one scroll position to the next, and where it
+  // sits there says where the scroll was when it was pinned.
+  async function prefilmPins() {
+    const vh = window.innerHeight;
+    const done = new Set(prefilmed.map((f) => f.frame));
+    for (const spacer of document.querySelectorAll('.pin-spacer')) {
+      const frame = spacer.firstElementChild;
+      if (!(frame instanceof HTMLElement) || done.has(frame) || spacer.parentElement.closest('.pin-spacer')) continue;
+      const h = frame.offsetHeight;
+      const sr = spacer.getBoundingClientRect();
+      const travel = parseFloat(getComputedStyle(spacer).paddingBottom) || sr.height - h;
+      if (h < vh * 0.4 || h > vh * 1.5 || frame.offsetWidth < document.documentElement.clientWidth * 0.5 || travel < h * 0.5) continue;
+      const spacerTop = sr.top + scroller.scrollTop;
+      const at = async (y) => {
+        scroller.scrollTo(0, y);
+        await raf();
+        await raf();
+        return frame.getBoundingClientRect().top;
+      };
+      const a = await at(spacerTop + travel / 2 - 20);
+      const b = await at(spacerTop + travel / 2 + 20);
+      if (Math.abs(a - b) > 2 || a < -h / 2 || a > vh / 2) continue;
+      const start = Math.max(0, spacerTop - a);
+      // (At most six stages: a section pinned for ten screens is shown at
+      // six moments, evenly spread.)
+      const n = Math.max(2, Math.min(6, Math.round(travel / h) + 1));
+      const g = { panel: false, parent: spacer, spacer, stick: 0, bandTop: a, y: 0, r: frame.getBoundingClientRect(), pr: sr, off: 0, h, travel, n, pageTop: start, early: true };
+      prefilmed.push({ frame, g, stages: (await shotStages(frame, g)) || await visitStages(frame, g) });
+      done.add(frame);
+    }
+  }
+
+  // Put a script-pinned section's stages in its place: a block as tall as
+  // the stages, one screen under the other, where the section sits in the
+  // page's flow now (ScrollTrigger switched off, back in its place; or
+  // still in its spacer, where the library couldn't be reached). Only when
+  // the stages differ; a section that slides a row sideways past a heading
+  // is left as it stands, like a sticky one (slidesPastHeading).
+  function layPinStages(frame, g, stages) {
+    if (!frame.isConnected || stages.length < 2) return;
+    const shot = !!stages[0].photo;
+    const twin = (a, b) => (shot ? photoSame(a.photo, b.photo) : a.html === b.html && !mediaChanged(a.media, b.media));
+    const changed = stages.some((st) => !twin(stages[0], st));
+    if (!changed || (!shot && slidesPastHeading(stages[0].places, stages[1].places))) return;
+    const shown = stages.slice();
+    for (let k = shown.length - 1; k > 0; k--) {
+      if (twin(shown[k - 1], shown[k])) shown.splice(k, 1);
+    }
+    if (shown.length < 2) return;
+    const out = g.spacer.isConnected && g.spacer.contains(frame) ? g.spacer : frame;
+    const flow = out.getBoundingClientRect();
+    // A shot is as wide as the part of the screen it was taken of. The
+    // section itself can be far wider: a row of panels the script slides
+    // sideways while it holds the section (gsap.com's is 9000px across),
+    // which copies of the markup, their place on the page put back, would
+    // all show from its first panel. Those are left as the script leaves
+    // them when there are no shots to show instead.
+    const vw = document.documentElement.clientWidth;
+    if (!shot && flow.width > vw * 1.5) return;
+    const r = shot ? { width: Math.min(vw, Math.max(...shown.map((st) => st.frameLook.width))) } : flow;
+    const cs = getComputedStyle(out);
+    const rest = stages.reduce((a, st) => (st.frameLook.opacity >= a.frameLook.opacity ? st : a), stages[0]).frameLook;
+    const holder = document.createElement('div');
+    holder.setAttribute('data-cleanshot-clone', '');
+    holder.setAttribute('aria-hidden', 'true');
+    for (const [p, v] of [['display', 'block'], ['position', 'relative'], ['width', `${r.width}px`], ['height', `${shown.length * g.h}px`],
+      ['margin', `${cs.marginTop} ${cs.marginRight} ${cs.marginBottom} ${cs.marginLeft}`], ['padding', '0'], ['flex', 'none'], ['overflow', 'hidden']]) {
+      holder.style.setProperty(p, v, 'important');
+    }
+    shown.forEach(({ node }, k) => {
+      node.setAttribute('aria-hidden', 'true');
+      for (const [p, v] of [['position', 'absolute'], ['top', `${k * g.h}px`], ['left', '0px'], ['bottom', 'auto'], ['right', 'auto'],
+        ['width', `${r.width}px`], ['height', `${g.h}px`], ['margin', '0'], ['transform', 'none'], ['translate', 'none'],
+        ['opacity', String(rest.opacity)], ['visibility', 'visible']]) {
+        node.style.setProperty(p, v, 'important');
+      }
+      holder.appendChild(node);
+      holdCopyStyles(node);
+    });
+    holdCopyStyles(holder);
+    out.parentNode.insertBefore(holder, out);
+    unwrapped.push({ el: out, style: out.getAttribute('style') });
+    out.style.setProperty('display', 'none', 'important');
+    out.setAttribute('data-cleanshot-filmed', '');
+    const top = Math.round(holder.getBoundingClientRect().top + scroller.scrollTop);
+    notes.push({ kind: 'pinned-stages', y0: top, y1: top + shown.length * g.h, note: `a section the page holds on screen while it scrolls, changing as it goes (y ${top}-${top + shown.length * g.h}), is shown as ${shown.length} screens, one for each stage${shot ? ' (photographed)' : ''}` });
+  }
+
+  // Everything filmed ahead: before the page is prepared, and before the
+  // worker switches the page's scroll animations off. Scrolling is made
+  // immediate for the while, as it is for the capture.
+  async function prefilm() {
+    const y0 = scroller.scrollTop;
+    const had = !!styleEl;
+    injectStyle();
+    // (What floats over the page is sorted as it stands at the top, as for
+    // the tiles: it is hidden for the stages' shots.)
+    const any = document.querySelector('.pin-spacer') || allElements().some((el) => el instanceof HTMLElement && getComputedStyle(el).position === 'sticky' && pinnedAlone(el));
+    if (any) {
+      scroller.scrollTo(0, 0);
+      await raf();
+      await raf();
+      findStickyHeaders();
+      sortOverlays(true);
+    }
+    await prefilmScrubs();
+    await prefilmPins();
+    if (photos) {
+      scroller.scrollTo(0, 0);
+      await raf();
+      hideOverlays(0);
+    }
+    if (!had && styleEl) {
+      styleEl.remove();
+      styleEl = null;
+    }
+    if (prefilmed.length) {
+      scroller.scrollTo(0, y0);
+      await sleep(150);
+    }
+  }
+
   async function filmPinnedSections() {
     const vh = window.innerHeight;
     const tf = performance.now();
     const frames = allElements().filter((el) => {
       if (!(el instanceof HTMLElement) || getComputedStyle(el).position !== 'sticky') return false;
-      return !inHeaderZone(el) && (isPinnedSection(el) || stickyPanel(el));
+      if (inStickyDeck(el)) return false;
+      // At the top of the page a sticky box is the site's header, unless
+      // it is a section pinned alone in a container made to scroll past
+      // (a hero that plays as the page first scrolls).
+      if (inHeaderZone(el)) return pinnedAlone(el);
+      return isPinnedSection(el) || stickyPanel(el);
     });
     spentOn('filmFind', tf);
-    for (const frame of frames) {
-      if (frames.some((f) => f !== frame && f.contains(frame))) continue;
-      const panel = !isPinnedSection(frame);
-      const parent = frame.parentElement;
-      const stick = parseFloat(getComputedStyle(frame).top) || 0;
-      const y = scroller.scrollTop;
-      const r = frame.getBoundingClientRect();
-      const pr = parent.getBoundingClientRect();
-      const off = r.top - pr.top;
-      const h = r.height;
-      const travel = pr.height - off - h;
-      const n = Math.round(travel / h) + 1;
-      if (n < 2) continue;
-      const pageTop = r.top + y;
-      const stages = [];
-      for (let k = 0; k < n; k++) {
-        scroller.scrollTo(0, Math.max(0, pageTop + travel * k / (n - 1) - stick));
-        const tw = performance.now();
-        await raf();
-        await raf();
-        await sleep(150);
-        spentOn('filmWait', tw);
-        const t = performance.now();
-        await waitForVisibleImages(800);
-        spentOn('filmImages', t);
-        times.filmStages = (times.filmStages || 0) + 1;
-        const tc = performance.now();
-        const stage = { at: off + travel * k / (n - 1), node: frame.cloneNode(true) };
-        await copyCanvases(frame, stage.node);
-        // The panel's own look and place at this stage, for the copies (see
-        // below).
-        // (Its place is read with its own transform off: the copies carry
-        // that transform themselves.)
-        const fcs = getComputedStyle(frame);
-        const look = { opacity: Number(fcs.opacity), transform: fcs.transform, translate: fcs.translate };
-        const saved = ['transform', 'translate'].map((p) => [p, frame.style.getPropertyValue(p), frame.style.getPropertyPriority(p)]);
-        frame.setAttribute('data-cleanshot-probe', '');
-        frame.style.setProperty('transform', 'none', 'important');
-        frame.style.setProperty('translate', 'none', 'important');
-        const fr = frame.getBoundingClientRect();
-        for (const [p, v, pr] of saved) { if (v) frame.style.setProperty(p, v, pr); else frame.style.removeProperty(p); }
-        frame.removeAttribute('data-cleanshot-probe');
-        stage.frameLook = { ...look, left: fr.left, width: fr.width };
-        stage.places = partPlaces(frame);
-        if (panel) {
-          stage.parts = shownParts(frame);
-          // How each part looks here, for the copy to keep: a script that
-          // swaps the pictures by inline opacity finds the copies too.
-          stage.looks = Array.from(frame.querySelectorAll('*')).map((e) => {
-            const cs = getComputedStyle(e);
-            return [cs.opacity, cs.visibility];
-          });
+    // (A frame inside another is the other's to show, unless the other has
+    // no stages of its own: www.agcsf.com's testimonials turn in a frame
+    // pinned inside a section that is itself sticky, by its bottom edge,
+    // for less than a screen.)
+    //
+    // Every frame is filmed before any is laid out. Laying one out can
+    // change its container's height, which moves everything below it, and a
+    // page's script goes on working from where it measured its sections
+    // when it loaded: www.agcsf.com, with its first pinned section a screen
+    // shorter, played the next one as if the scroll were a screen and a
+    // half further up, and that section's stages were copied slid half off
+    // the page.
+    const staged = frames.filter((f) => pinGeometry(f).n >= 2);
+    const films = [];
+    const vw = document.documentElement.clientWidth;
+    let sorted = false;
+    for (const frame of staged) {
+      if (staged.some((f) => f !== frame && f.contains(frame))) continue;
+      const g = pinGeometry(frame);
+      // A full-screen section alone in its container is photographed at
+      // each stage (see photoStages): the shot shows the stage whatever
+      // the page builds it from. A panel beside a column, and a section
+      // other content scrolls over, are copied instead: a shot of their
+      // part of the screen would hold what scrolls past them as well.
+      if (!g.panel && emptyTravel(frame, g.parent, g.off + g.h)) {
+        if (!sorted) {
+          // (What floats over the page is sorted as it stands at the top,
+          // as for the tiles, and hidden for the shots.)
+          sorted = true;
+          scroller.scrollTo(0, 0);
+          await raf();
+          await raf();
+          findStickyHeaders();
+          sortOverlays(true);
         }
-        stages.push(stage);
-        spentOn('filmCopy', tc);
+        const shots = await shotStages(frame, g);
+        if (shots) { films.push({ frame, g, stages: shots }); continue; }
       }
-      const tq = performance.now();
-      if (panel
-        ? stages.every((s) => partsChanged(stages[0].parts, s.parts, r.width * h) < 0.25)
-        : stages.every((s) => s.node.outerHTML === stages[0].node.outerHTML)) { spentOn('filmCompare', tq); continue; }
-      // A frame that slides a row of cards sideways past a heading that
-      // stays put (tiquo.co's "Get to know Tiquo") repeats that heading in
-      // every copy, with cards cut off at both edges each time, and reads as
-      // a broken capture. It is shown
-      // once, as a visitor first meets it, and the space the page scrolls
-      // through for the slide is taken out.
-      const slide = slidesPastHeading(stages[0].places, stages[1].places);
-      const shown = slide ? [stages[0]] : stages;
-      spentOn('filmCompare', tq);
-      const ti = performance.now();
-      // The page's script may size the container by how many frames it
-      // holds (agcsf.com's grew a screen per copy), so it keeps its height.
-      parent.style.setProperty('--cleanshot-height', `${slide ? off + h : pr.height}px`);
-      parent.setAttribute('data-cleanshot-keep', '');
-      const ps = getComputedStyle(parent);
-      if (ps.position === 'static') {
-        unwrapped.push({ el: parent, style: parent.getAttribute('style') });
-        parent.style.setProperty('position', 'relative', 'important');
+      const stages = await visitStages(frame, g);
+      // A page can carry a pinned frame across the screen as it goes (in
+      // from one side as the section arrives, out the other as it leaves),
+      // so that at the ends of its distance the frame is mostly off the
+      // screen and only in between is it whole. A stage that caught it
+      // that way is looked at again half a stage further in, and that look
+      // kept if it shows more of the frame.
+      const onScreen = (st) => (st.box && st.box.width > 0 ? Math.max(0, Math.min(st.box.right, vw) - Math.max(st.box.left, 0)) / st.box.width : 1);
+      const inward = new Set(stages.map((st, k) => (onScreen(st) < 0.6 ? k : -1)).filter((k) => k >= 0));
+      if (inward.size && !g.panel) {
+        const again = await visitStages(frame, { ...g, inward });
+        again.forEach((st, k) => { if (st && onScreen(st) > onScreen(stages[k])) stages[k] = st; });
       }
-      unwrapped.push({ el: frame, style: frame.getAttribute('style') });
-      frame.style.setProperty('visibility', 'hidden', 'important');
-      frame.style.setProperty('opacity', '0', 'important');
-      frame.setAttribute('data-cleanshot-filmed', '');
-      // A panel that slides or fades in as a whole was measured, and may
-      // have been copied, partway in (newmanroofing.com's sat 100px to the
-      // left and transparent until the page played its entrance, and every
-      // copy came out cut off at the left edge). Every copy takes the
-      // panel's look and place from the stage where it showed most, the
-      // way it rests once arrived.
-      const rest = stages.reduce((a, s) => (s.frameLook.opacity >= a.frameLook.opacity ? s : a), stages[0]).frameLook;
-      const left = rest.left - pr.left - parseFloat(ps.borderLeftWidth);
-      // (Read once: read again after each copy went in, with the stylesheet
-      // just rewritten, it made the browser restyle the whole page, 200 ms a
-      // copy on agcsf.com.)
-      const borderTop = parseFloat(ps.borderTopWidth);
-      let after = frame;
-      for (const { at, node, looks } of shown) {
-        node.setAttribute('data-cleanshot-clone', '');
-        node.setAttribute('aria-hidden', 'true');
-        for (const [p, v] of [['position', 'absolute'], ['top', `${at - borderTop}px`], ['left', `${left}px`],
-          ['bottom', 'auto'], ['right', 'auto'], ['width', `${rest.width}px`], ['height', `${h}px`], ['margin', '0'],
-          ['opacity', String(rest.opacity)], ['transform', rest.transform], ['translate', rest.translate]]) {
-          node.style.setProperty(p, v, 'important');
-        }
-        // (Its parts keep how they looked at that stage as well.)
-        holdCopyStyles(node, looks);
-        parent.insertBefore(node, after.nextSibling);
-        after = node;
-      }
-      spentOn('filmInsert', ti);
-      const top = Math.round(pr.top + y);
-      if (slide) notes.push({ kind: 'pinned-slide', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, sliding sideways as it goes (y ${top}-${Math.round(top + pr.height)}), is shown once at its first stage, ${Math.round(pr.height - off - h)}px shorter` });
-      else notes.push({ kind: 'pinned-stages', y0: top, y1: Math.round(top + pr.height), note: `${panel ? 'a panel' : 'a section'} that stays on screen while the page scrolls past it, changing as it goes (y ${top}-${Math.round(top + pr.height)}), is shown as ${n} ${panel ? 'copies down its column' : 'screens'}, one for each stage` });
+      films.push({ frame, g, stages });
     }
+    if (sorted) {
+      scroller.scrollTo(0, 0);
+      await raf();
+      hideOverlays(0);
+    }
+    for (const { frame, g, stages } of films) layStages(frame, g, stages);
+    // Sections filmed before the pre-scroll whose container the page has
+    // since cut down to the section itself: the container gets its room
+    // back, and the stages filmed then go into it. One still pinned was
+    // looked at afresh above.
+    for (const { frame, g, stages } of prefilmed) {
+      if (g.spacer) { layPinStages(frame, g, stages); continue; }
+      if (!frame.isConnected || frame.parentElement !== g.parent || frame.hasAttribute('data-cleanshot-filmed')) continue;
+      if (g.parent.getBoundingClientRect().height >= g.pr.height - g.h * 0.5) continue;
+      layStages(frame, { ...g, retired: true }, stages);
+    }
+    prefilmed = [];
     scroller.scrollTo(0, 0);
     await sleep(150);
   }
@@ -2546,7 +3355,7 @@
       if (cs.position === 'sticky') {
         stickySeen.add(el);
         if (floatsLow(el, cs)) overlays.set(el, 'extra');
-        else if (!inHeaderZone(el) && !isPinnedSection(el)) el.setAttribute('data-cleanshot-unstick', '');
+        else if (!inHeaderZone(el) && (!isPinnedSection(el) || inStickyDeck(el))) el.setAttribute('data-cleanshot-unstick', '');
       } else if (cs.position === 'fixed' && el.classList.contains('Parallax-item')) {
         el.setAttribute('data-cleanshot-parallax', '');
       } else if (cs.position === 'fixed' && clippedByAncestor(el)) {
@@ -2744,6 +3553,7 @@
     document.documentElement.removeAttribute('data-cleanshot-shot');
     retried = new WeakSet();
     failedImages = new Set();
+    brokenIds = new WeakMap();
     for (const { f, play, resume } of players) {
       if (resume && f.isConnected) try { f.contentWindow.postMessage(play, '*'); } catch (_) {}
     }
@@ -2765,6 +3575,8 @@
       el.style.removeProperty('--cleanshot-height');
     });
     clones = [];
+    photos = 0;
+    prefilmed = [];
     notes = [];
     stops = [];
     for (const { el } of held) {
@@ -2779,6 +3591,7 @@
     tileOps = new WeakMap();
     scrollLinked = new Map();
     topOffsets = new Map();
+    topLooks = new Map();
     fades = new Map();
     backdrops = new Map();
     pageColors = new Map();
@@ -2789,6 +3602,8 @@
       el.style.removeProperty('--cleanshot-pad');
     });
     firstScreen = new Map();
+    releaseFirstLooks();
+    firstLooks = new Map();
     stickySeen = new WeakSet();
     anchors = [];
     stickyHeaders = new Set();
@@ -2807,6 +3622,11 @@
           const woke = await wakePage();
           watchRestless();
           sendResponse({ ok: true, ...woke });
+        } else if (msg.cmd === 'prefilm') {
+          lapStart();
+          await prefilm();
+          lap('prefilm');
+          sendResponse({ ok: true, filmed: prefilmed.length, times: lapTimes() });
         } else if (msg.cmd === 'hold') {
           clockHeld = true;
           pauseClockAnimations();
@@ -2845,6 +3665,11 @@
           lap('firstScreen');
           await holdScrollLinked();
           lap('scrollLinked');
+          // (The visits above left the top once more.)
+          scroller.scrollTo(0, 0);
+          await firstScreenBack();
+          topLooks = new Map();
+          lap('firstScreenBack');
           const rawH = pageHeight();
           const capped = Math.min(rawH, MAX_PAGE_HEIGHT);
           if (rawH > MAX_PAGE_HEIGHT) {
@@ -2883,9 +3708,17 @@
           // time the tile is shot. The second pass catches anything slower.
           hideOverlays(msg.index);
           if (msg.index > 0) pinFirstScreen();
+          if (msg.index === 0 && msg.keepAnchors) { pinFirstScreen(); restoreFirstLooks(); } else releaseFirstLooks();
           applyFades();
           lap('overlays');
           await sleep(SETTLE_GRACE_MS);
+          // What is still fading or sliding in on screen arrives now, and
+          // what its arrival sets off (the next step of a staggered reveal)
+          // gets a frame to start, twice over.
+          for (let k = 0; k < 2 && finishAnimations(document, true); k++) {
+            await raf();
+            await raf();
+          }
           lap('grace');
           // Lazy loaders that wait for the scroll to stop (a debounced
           // handler) only swap their images in during the settle wait.
@@ -2893,6 +3726,7 @@
           lap('images');
           hideOverlays(msg.index);
           if (msg.index > 0) pinFirstScreen();
+          if (msg.index === 0 && msg.keepAnchors) { pinFirstScreen(); restoreFirstLooks(); }
           applyFades();
           lap('overlays');
           noteEntrances();
@@ -2930,10 +3764,18 @@
             const shotTo = Math.max(Number(document.documentElement.getAttribute('data-cleanshot-shot')) || 0, Math.ceil(actualY + window.innerHeight));
             document.documentElement.setAttribute('data-cleanshot-shot', String(shotTo));
           }
-          const broken = [...failedImages].filter((img) => img.isConnected && !(img.complete && img.naturalWidth > 0)).map((img) => {
+          // Only where a visitor would see its empty place, and under one
+          // name wherever it is: an image in a header the capture hides
+          // after the first tile rides along with the screen, at a new page
+          // position in every tile (www.clay.com's banner icon: fourteen
+          // notices for one image).
+          const broken = [...failedImages].filter((img) => img.isConnected && !(img.complete && img.naturalWidth > 0) &&
+            img.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })).map((img) => {
             const r = img.getBoundingClientRect();
-            return { y0: Math.round(r.top + actualY), y1: Math.round(r.bottom + actualY) };
-          }).filter((b) => b.y1 - b.y0 >= 24);
+            if (r.bottom <= 0 || r.top >= window.innerHeight) return null;
+            if (!brokenIds.has(img)) brokenIds.set(img, ++brokenCount);
+            return { id: brokenIds.get(img), y0: Math.round(r.top + actualY), y1: Math.round(r.bottom + actualY) };
+          }).filter((b) => b && b.y1 - b.y0 >= 24);
           // A video meant to play on its own, on screen with no frame to
           // show and nothing standing in for it (its file still loading,
           // or never coming), is an empty box in the capture: said, not

@@ -1,6 +1,6 @@
-// Toolbar popup: a launcher for the two tools. "Full-page screenshot" swaps to
-// the progress view and drives the scroll-and-stitch capture (progress streamed
-// from the service worker). "Inspect element" injects the picker and closes.
+// Toolbar popup: opening it starts the full-page capture of the current tab
+// and shows its progress, streamed from the service worker. (Opening the
+// popup is the click that grants activeTab for the tab.)
 
 const $ = (id) => document.getElementById(id);
 
@@ -60,33 +60,17 @@ function activeTab() {
     chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => resolve(tab)));
 }
 
-$('btnCapture').addEventListener('click', async () => {
+(async () => {
   const tab = await activeTab();
-  $('launcher').style.display = 'none';
-  $('progress').style.display = 'block';
   setBar(0, true);
   chrome.runtime.sendMessage({ type: 'startCapture', tabId: tab && tab.id }, (resp) => {
     void chrome.runtime.lastError;
     if (resp && resp.error === 'A capture is already running.') {
-      render({ phase: 'error', error: resp.error });
+      // (The popup was closed and opened again mid-capture: its progress
+      // messages keep coming, so only say so if none does.)
+      $('sub').textContent = 'Still capturing…';
+    } else if (resp && resp.error === 'not-capturable') {
+      render({ phase: 'error', error: "This page can't be captured (try a normal http/https page)." });
     }
   });
-});
-
-function launchPageTool(type, btnId, failLabel) {
-  return async () => {
-    const tab = await activeTab();
-    chrome.runtime.sendMessage({ type, tabId: tab && tab.id }, (resp) => {
-      void chrome.runtime.lastError;
-      if (resp && resp.error) {
-        $(btnId).querySelector('b').textContent =
-          resp.error === 'not-capturable' ? "Can't use this on this page" : failLabel;
-        return;
-      }
-      window.close(); // hand control to the on-page tool
-    });
-  };
-}
-
-$('btnInspect').addEventListener('click', launchPageTool('startInspect', 'btnInspect', 'Inspect failed'));
-$('btnPalette').addEventListener('click', launchPageTool('startPalette', 'btnPalette', 'Palette failed'));
+})();

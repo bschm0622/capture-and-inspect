@@ -145,8 +145,21 @@ async function serveFixtures() {
       res.end('try again');
       return;
     }
+    // (With byte ranges: without them a browser can't seek a video, and a
+    // page that sets a video's time by the scroll would show one frame.)
     const send = () => {
-      res.writeHead(200, { 'content-type': types[path.extname(name)], 'cache-control': 'no-store' });
+      const size = fs.statSync(file).size;
+      const head = { 'content-type': types[path.extname(name)], 'cache-control': 'no-store', 'accept-ranges': 'bytes' };
+      const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+      if (m && (m[1] || m[2])) {
+        const start = m[1] ? +m[1] : Math.max(0, size - +m[2]);
+        const end = m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+        if (start > end || start >= size) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
+        res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+        fs.createReadStream(file, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...head, 'content-length': size });
       fs.createReadStream(file).pipe(res);
     };
     if (name.startsWith('slow-')) setTimeout(send, SLOW_MS); else send();

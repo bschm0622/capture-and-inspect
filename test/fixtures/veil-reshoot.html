@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a veil the page draws over its first screen as it scrolls away</title>
+<!-- A hero the height of the screen (dark blue, with a plain strip at its
+     right), and over it a white veil whose opacity a frame loop started at
+     load eases towards how far the page has scrolled (opaque by 500px), as
+     www.agcsf.com does: a visitor scrolling down sees the hero whiten, and
+     scrolling back up sees it clear. At the hero's foot (y 790-850) a strip
+     turns from green to orange once the page has scrolled, for good: the
+     second tile shows it changed where the first showed it green, so the
+     worker shoots the first tile again. By then the capture holds the
+     page's clock, and the loop that would clear the veil is not let run
+     it down: the first tile, shot again, showed the hero under the veil.
+     Then bands 0-19. The capture must show the hero unveiled. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  #hero{position:relative;height:100vh;background:rgb(20,40,90);overflow:hidden}
+  #veil{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+  #strip{position:absolute;left:300px;top:790px;width:800px;height:60px;background:rgb(40,160,70)}
+</style>
+<script src="bands.js"></script>
+<section id="hero"><div id="strip"></div><div id="veil"></div></section>
+<main id="m"></main>
+<script>
+  addLines(document.getElementById('hero'), 30);
+  addBands(document.getElementById('m'), 0, 20);
+  const veil = document.getElementById('veil'), strip = document.getElementById('strip');
+  let cur = 0;
+  const loop = () => {
+    const want = Math.min(1, scrollY / 500);
+    cur += (want - cur) * 0.15;
+    if (Math.abs(want - cur) < 0.002) cur = want;
+    veil.style.opacity = cur.toFixed(3);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  let rest = null, last = performance.now();
+  addEventListener('scroll', () => {
+    // (Only a scroll that follows a pause: the capture's tiles, not the
+    // pre-scroll's quick stops.)
+    const slow = performance.now() - last >= 400;
+    last = performance.now();
+    clearTimeout(rest);
+    if (slow && scrollY > 100) rest = setTimeout(() => { strip.style.background = 'rgb(230,150,30)'; }, 30);
+  }, { passive: true });
+</script>
