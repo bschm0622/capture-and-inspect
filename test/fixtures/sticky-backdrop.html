@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture: a picture stuck behind a section, seen through it as through a window</title>
+<!-- Bands 0-9 (2000px), a section 400px tall, bands 10-19. Behind the
+     section's text, a layer the size of the section clips a box that runs
+     a screen above it and a screen below, and in that box a picture as
+     big as the window is stuck to the window's top (three stripes: red,
+     green, blue). As the page scrolls, the section shows the picture as
+     through a window, the part of it level with the section: the way Wix
+     builds a section's "fixed" background
+     (www.creativeandnumbers.co.uk's testimonials). The picture looks like
+     a section pinned alone for two screens, and was filmed as one: shots
+     of whatever scrolled over its place, laid into a box only 400px of
+     which shows. It is the section's backdrop: the capture must show the
+     section once, 400px tall, its mark (magenta) once, over the middle of
+     the picture (green), as a visitor sees it with the section in the
+     middle of the window. -->
+<style>
+  html,body{margin:0;overflow-anchor:none}
+  #sec{position:relative;height:400px}
+  #layers{position:absolute;inset:0;overflow:clip}
+  #media{margin-top:-100vh;height:calc(100% + 200vh)}
+  #bg{position:sticky;top:0;display:block;width:100%;height:100vh}
+  #copy{position:relative;padding-top:40px}
+  #mark{position:absolute;left:400px;top:170px;width:160px;height:60px;background:rgb(255,0,255)}
+</style>
+<script src="bands.js"></script>
+<div id="above"></div>
+<section id="sec">
+  <div id="layers"><div id="media"><img id="bg" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300' preserveAspectRatio='none' viewBox='0 0 3 3'%3E%3Crect width='3' height='1' fill='rgb(200,40,40)'/%3E%3Crect y='1' width='3' height='1' fill='rgb(40,160,70)'/%3E%3Crect y='2' width='3' height='1' fill='rgb(40,90,200)'/%3E%3C/svg%3E"></div></div>
+  <div id="copy"><div id="mark"></div></div>
+</section>
+<div id="below"></div>
+<script>
+  addBands(document.getElementById('above'), 0, 10);
+  addBands(document.getElementById('below'), 10, 10);
+  addLines(document.getElementById('copy'), 5);
+</script>

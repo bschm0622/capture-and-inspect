@@ -52,6 +52,11 @@ https://scroll-driven-animations.style/demos/stacking-cards/css/
 https://pudding.cool/2023/10/genre/
 # sent as a tough one
 https://spaceandcompany.com/
+# Wix: section backgrounds stuck to the window inside tall boxes the sections clip (a hero video, a
+# testimonials strip): backdrops, not pinned sections
+https://www.creativeandnumbers.co.uk/
+# Shopify: a 1080p hero video whose poster is a 100px thumbnail
+https://wolfceramics.com/
 # was in the regression set for its parallax galleries until its 2026-12 redesign: now six pinned
 # sections on a sideways conveyor, eased scrolling, positions measured once at load: filmed (by scrolling).
 # Its blank-band flags are the white around a small picture that grows as the section plays.

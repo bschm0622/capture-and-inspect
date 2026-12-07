@@ -2591,6 +2591,38 @@
     return { panel: !isPinnedSection(frame), parent, stick: parseFloat(getComputedStyle(frame).top) || 0, y, r, pr, off, h, travel, n: Math.round(travel / h) + 1, pageTop: r.top + y };
   }
 
+  // A background that stays put behind a section while the page scrolls:
+  // a picture or video, with nothing to read in it, stuck to the window
+  // inside a box much taller than the section, which the section clips to
+  // itself. A visitor sees it through the section as through a window (Wix
+  // builds its "fixed" and parallax section backgrounds this way: on
+  // www.creativeandnumbers.co.uk a 397px testimonials strip holds a box
+  // 2133px tall with the picture stuck in it). It looks like a section
+  // pinned alone for a screen and a half, and was filmed as one: the
+  // "stages" were shots of whatever scrolled over its place, laid into a
+  // box only 397px of which shows, the quote twice and the blog's pictures
+  // across it. It is a backdrop, not a section: never filmed, and held
+  // where a visitor sees it with the section in the middle of the window
+  // (settleOverlays). Returns the box that clips it (the window), or null.
+  function stickyBackdrop(el) {
+    if (getComputedStyle(el).position !== 'sticky') return null;
+    const p = el.parentElement;
+    if (!p) return null;
+    const r = el.getBoundingClientRect(), pr = p.getBoundingClientRect();
+    if (r.width < document.documentElement.clientWidth * 0.5 || pr.height < r.height + 100) return null;
+    if ((el.innerText || '').trim()) return null;
+    if (!el.matches('img, video, canvas, picture') && !el.querySelector('img, video, canvas, picture') && !getComputedStyle(el).backgroundImage.includes('url(')) return null;
+    for (let a = p.parentElement, k = 0; a && a !== document.body && k < 3; a = a.parentElement, k++) {
+      const cs = getComputedStyle(a);
+      if (cs.overflowY === 'visible' && cs.clipPath === 'none') continue;
+      const ar = a.getBoundingClientRect();
+      // (The box the picture travels in runs well past the one that clips
+      // it, and the picture is big enough to fill that one.)
+      return ar.height > 0 && pr.height >= ar.height + 100 && pr.top < ar.top + 1 && pr.bottom > ar.bottom - 1 && r.height >= Math.min(ar.height, window.innerHeight) - 1 ? a : null;
+    }
+    return null;
+  }
+
   // A section pinned in a container that holds nothing else in the
   // distance it scrolls through.
   function pinnedAlone(el) {
@@ -2886,7 +2918,7 @@
   let prefilmed = [];
   async function prefilmScrubs() {
     const frames = allElements().filter((el) => el instanceof HTMLElement && getComputedStyle(el).position === 'sticky' &&
-      !inStickyDeck(el) && pinnedAlone(el) &&
+      !inStickyDeck(el) && pinnedAlone(el) && !stickyBackdrop(el) &&
       (el.querySelector('canvas') || Array.from(el.querySelectorAll('video')).some((v) => v.paused)));
     for (const frame of frames) {
       if (frames.some((f) => f !== frame && f.contains(frame))) continue;
@@ -3189,7 +3221,7 @@
     injectStyle();
     // (What floats over the page is sorted as it stands at the top, as for
     // the tiles: it is hidden for the stages' shots.)
-    const any = document.querySelector('.pin-spacer') || allElements().some((el) => el instanceof HTMLElement && getComputedStyle(el).position === 'sticky' && pinnedAlone(el));
+    const any = document.querySelector('.pin-spacer') || allElements().some((el) => el instanceof HTMLElement && getComputedStyle(el).position === 'sticky' && pinnedAlone(el) && !stickyBackdrop(el));
     if (any) {
       scroller.scrollTo(0, 0);
       await raf();
@@ -3219,7 +3251,7 @@
     const tf = performance.now();
     const frames = allElements().filter((el) => {
       if (!(el instanceof HTMLElement) || getComputedStyle(el).position !== 'sticky') return false;
-      if (inStickyDeck(el)) return false;
+      if (inStickyDeck(el) || stickyBackdrop(el)) return false;
       // At the top of the page a sticky box is the site's header, unless
       // it is a section pinned alone in a container made to scroll past
       // (a hero that plays as the page first scrolls).
@@ -3438,7 +3470,18 @@
       const cs = getComputedStyle(el);
       if (cs.position === 'sticky') {
         stickySeen.add(el);
-        if (floatsLow(el, cs)) overlays.set(el, 'extra');
+        const win = stickyBackdrop(el);
+        if (win) {
+          // Held where it shows with its section in the middle of the
+          // window (at the top of the page, with the page at its top):
+          // back in its box's flow, and moved down it to there.
+          const r = el.getBoundingClientRect(), pr = el.parentElement.getBoundingClientRect(), wr = win.getBoundingClientRect();
+          const y = scroller.scrollTop;
+          const at = Math.max(0, wr.top + y + (wr.height - r.height) / 2);
+          unwrapped.push({ el, style: el.getAttribute('style') });
+          for (const [k, v] of [['position', 'relative'], ['top', `${Math.round(at - (pr.top + y))}px`], ['bottom', 'auto'], ['left', 'auto'], ['right', 'auto']]) el.style.setProperty(k, v, 'important');
+          stickyHeaders.delete(el);
+        } else if (floatsLow(el, cs)) overlays.set(el, 'extra');
         else if (!inHeaderZone(el) && (!isPinnedSection(el) || inStickyDeck(el))) el.setAttribute('data-cleanshot-unstick', '');
       } else if (cs.position === 'fixed' && el.classList.contains('Parallax-item')) {
         el.setAttribute('data-cleanshot-parallax', '');

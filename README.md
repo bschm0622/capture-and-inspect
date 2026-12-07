@@ -122,7 +122,11 @@ has to be still open in its tab.
    tagline, a row of client logos) is kept there like the header; cookie
    boxes, popups and chat buttons, which always have something to press,
    are hidden, wherever the page keeps them (in the body, beside it, or
-   inside a widget's closed shadow root). A full-window layer fixed behind the page (a photo, or a
+   inside a widget's closed shadow root). A picture or video stuck to the
+   window behind one section, in a box the section clips to itself (how
+   Wix builds a section's fixed background), is that section's backdrop:
+   shown with the section, the part of it a visitor sees with the section
+   in the middle of the window. A full-window layer fixed behind the page (a photo, or a
    canvas the page draws as you scroll) is copied into each stretch of the
    page it shows through, as it looks with that stretch on screen.
 5. Stitches every tile into one image at your display's native resolution

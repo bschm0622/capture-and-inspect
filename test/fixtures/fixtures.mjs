@@ -655,6 +655,28 @@ export const FIXTURES = [
     }
   },
   {
+    name: 'sticky-backdrop', file: 'sticky-backdrop.html', settleMs: 500,
+    checks: {
+      // The section where it is, 400px tall, and the bands straight after.
+      'bands-in-place': ({ img }) => {
+        const above = bandsInPlace(img, { until: 2000 });
+        const below = bandsInPlace(img, { first: 10, top: 2400 });
+        return result(above.pass && below.pass, above.value + below.value, `above the section: ${above.detail}; below it: ${below.detail}`, [...above.flags, ...below.flags]);
+      },
+      // Its mark once, over the middle of the picture behind it (green),
+      // and no stages said for it.
+      'backdrop-behind-the-section': ({ img, cap }) => {
+        const marks = rowsWith(img, [255, 0, 255], { min: 20 });
+        const got = meanRgb(img, 2240, 2280);
+        const green = Math.max(...got.map((v, k) => Math.abs(v - [40, 160, 70][k]))) <= 24;
+        const staged = warned(cap, 'pinned-stages').length + warned(cap, 'pinned-once').length;
+        const ok = marks.length === 1 && marks[0].y0 >= 2164 && marks[0].y1 <= 2236 && green && staged === 0;
+        return result(ok, marks.length, `the section's mark shows in ${marks.length} place(s); behind its middle the capture shows rgb(${got.map(Math.round).join(',')}) (the picture's middle is rgb(40,160,70)); ${staged} pinned section(s) said`,
+          ok ? [] : [{ y0: 2000, y1: 2400, note: staged ? 'the picture behind the section was taken for a pinned section' : 'the section is not shown once over the middle of its picture' }]);
+      }
+    }
+  },
+  {
     name: 'pinned-under', file: 'pinned-under.html', settleMs: 500,
     checks: {
       // The dark block (2000-2868), the frame once below it, and the bands
